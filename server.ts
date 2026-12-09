@@ -20,6 +20,7 @@ import {
   verifyVerificationCodeHash,
   type AuthenticatedRequest,
   type AuthUser,
+  type VerificationPurpose,
 } from './server/auth.ts';
 import { db, initDatabase, writeAuditLog } from './server/db.ts';
 import { isEmailProviderConfigured, sendVerificationEmail } from './server/mailer.ts';
@@ -100,6 +101,16 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(8).max(128),
 });
 
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email().max(150),
+});
+
+const resetPasswordSchema = z.object({
+  email: z.string().trim().email().max(150),
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit reset code.'),
+  newPassword: z.string().min(8).max(128),
+});
+
 function maskEmail(email: string): string {
   const atIdx = email.indexOf('@');
   if (atIdx <= 0) return '***';
@@ -116,16 +127,21 @@ async function issueEmailVerification(params: {
   email: string;
   fullName: string;
   role: 'doctor' | 'receptionist';
+  purpose?: VerificationPurpose;
 }): Promise<{ deliveryMode: 'email' | 'preview'; previewCode?: string }> {
+  const purpose: VerificationPurpose = params.purpose ?? 'email_verify';
   const code = generateVerificationCode();
-  const codeHash = hashVerificationCode(params.email, code);
+  const codeHash = hashVerificationCode(params.email, code, purpose);
   const expiresAt = Date.now() + VERIFICATION_TTL_MS;
 
   const replaceCodeTx = db.transaction(() => {
-    db.prepare('DELETE FROM email_verification_codes WHERE user_id = ?').run(params.userId);
+    db.prepare('DELETE FROM email_verification_codes WHERE user_id = ? AND purpose = ?').run(
+      params.userId,
+      purpose
+    );
     db.prepare(
-      'INSERT INTO email_verification_codes (id, user_id, email, code_hash, attempts, expires_at) VALUES (?, ?, ?, ?, 0, ?)'
-    ).run(crypto.randomUUID(), params.userId, params.email, codeHash, expiresAt);
+      'INSERT INTO email_verification_codes (id, user_id, email, purpose, code_hash, attempts, expires_at) VALUES (?, ?, ?, ?, ?, 0, ?)'
+    ).run(crypto.randomUUID(), params.userId, params.email, purpose, codeHash, expiresAt);
   });
   replaceCodeTx();
 
@@ -135,6 +151,7 @@ async function issueEmailVerification(params: {
     roleLabel: params.role === 'doctor' ? 'Doctor' : 'Assistant',
     code,
     expiresMinutes: 15,
+    purpose,
   });
 }
 
@@ -159,15 +176,30 @@ app.get('/api/health', (_req, res) => {
 // ============================================================================
 app.get('/api/auth/status', (_req, res) => {
   const initialized = isClinicInitialized();
-  const assistantRow = db
-    .prepare("SELECT COUNT(*) as count FROM staff_users WHERE role = 'receptionist'")
-    .get() as { count: number };
-  const doctorRow = db
-    .prepare("SELECT email FROM staff_users WHERE role = 'doctor' AND is_active = 1 ORDER BY created_at ASC LIMIT 1")
+  const verifiedAssistantRow = db
+    .prepare(
+      "SELECT email FROM staff_users WHERE role = 'receptionist' AND email_verified = 1 ORDER BY created_at ASC LIMIT 1"
+    )
     .get() as { email: string } | undefined;
+  const pendingAssistantRow = db
+    .prepare(
+      "SELECT email FROM staff_users WHERE role = 'receptionist' AND email_verified = 0 ORDER BY created_at ASC LIMIT 1"
+    )
+    .get() as { email: string } | undefined;
+  const verifiedDoctorRow = db
+    .prepare(
+      "SELECT email FROM staff_users WHERE role = 'doctor' AND is_active = 1 AND email_verified = 1 ORDER BY created_at ASC LIMIT 1"
+    )
+    .get() as { email: string } | undefined;
+  const pendingDoctorRow = db
+    .prepare(
+      "SELECT email FROM staff_users WHERE role = 'doctor' AND is_active = 1 AND email_verified = 0 ORDER BY created_at ASC LIMIT 1"
+    )
+    .get() as { email: string } | undefined;
+
   const envDoctorEmail = process.env.DOCTOR_EMAIL?.trim().toLowerCase();
   const envDoctorPassword = process.env.DOCTOR_PASSWORD?.trim();
-  const doctorEmailSource = envDoctorEmail && envDoctorPassword ? envDoctorEmail : doctorRow?.email;
+  const doctorEmailSource = envDoctorEmail && envDoctorPassword ? envDoctorEmail : verifiedDoctorRow?.email;
 
   const settings = db
     .prepare('SELECT chamber_name, chamber_name_bn, doctor_name, doctor_name_bn, qualifications FROM settings LIMIT 1')
@@ -184,8 +216,11 @@ app.get('/api/auth/status', (_req, res) => {
   res.json({
     initialized,
     hasDoctor: initialized,
-    hasAssistant: assistantRow.count > 0,
+    hasPendingDoctor: !initialized && Boolean(pendingDoctorRow),
+    hasAssistant: Boolean(verifiedAssistantRow),
+    hasPendingAssistant: !verifiedAssistantRow && Boolean(pendingAssistantRow),
     doctorEmailHint: doctorEmailSource ? maskEmail(doctorEmailSource) : null,
+    assistantEmailHint: verifiedAssistantRow ? maskEmail(verifiedAssistantRow.email) : null,
     emailProviderConfigured: isEmailProviderConfigured(),
     chamber: settings ?? {
       chamber_name: 'Masud Homeo Chamber',
@@ -197,7 +232,7 @@ app.get('/api/auth/status', (_req, res) => {
   });
 });
 
-// Doctor Registration on Login Page (creates primary doctor when uninitialized, or replaces single doctor with current password verification; requires email verification before login)
+// Doctor Registration on Login Page (creates primary doctor when uninitialized or pending verification, or replaces single verified doctor with current password verification)
 app.post('/api/auth/register-doctor', async (req, res) => {
   if (process.env.NODE_ENV === 'production' && !isEmailProviderConfigured()) {
     res.status(503).json({
@@ -238,8 +273,12 @@ app.post('/api/auth/register-doctor', async (req, res) => {
   try {
     const tx = db.transaction(() => {
       const existingDoctor = db
-        .prepare("SELECT id, email, full_name, password_hash FROM staff_users WHERE role = 'doctor' ORDER BY created_at ASC LIMIT 1")
-        .get() as { id: string; email: string; full_name: string; password_hash: string } | undefined;
+        .prepare(
+          "SELECT id, email, full_name, password_hash, email_verified FROM staff_users WHERE role = 'doctor' ORDER BY created_at ASC LIMIT 1"
+        )
+        .get() as
+        | { id: string; email: string; full_name: string; password_hash: string; email_verified: number }
+        | undefined;
 
       const emailOwner = db
         .prepare('SELECT id, role FROM staff_users WHERE email = ?')
@@ -253,6 +292,23 @@ app.post('/api/auth/register-doctor', async (req, res) => {
         db.prepare(
           'INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified) VALUES (?, ?, ?, ?, ?, 1, 0)'
         ).run(newDoctorId, normalizedEmail, parsed.data.fullName, 'doctor', newHash);
+
+        writeAuditLog({
+          actorId: newDoctorId,
+          actorEmail: normalizedEmail,
+          actorRole: 'doctor',
+          action: 'DOCTOR_REGISTERED',
+          tableName: 'staff_users',
+          recordId: newDoctorId,
+          newData: { email: normalizedEmail, full_name: parsed.data.fullName, role: 'doctor' },
+          ipAddress: req.ip,
+        });
+      } else if (existingDoctor.email_verified !== 1) {
+        // Unverified pending doctor draft can be cleanly replaced before ownership is verified
+        db.prepare('DELETE FROM email_verification_codes WHERE user_id = ?').run(existingDoctor.id);
+        db.prepare(
+          "UPDATE staff_users SET id = ?, email = ?, full_name = ?, password_hash = ?, is_active = 1, email_verified = 0, email_verified_at = NULL, updated_at = datetime('now') WHERE id = ?"
+        ).run(newDoctorId, normalizedEmail, parsed.data.fullName, newHash, existingDoctor.id);
 
         writeAuditLog({
           actorId: newDoctorId,
@@ -388,11 +444,17 @@ app.post('/api/auth/register-assistant', async (req, res) => {
 
   try {
     const registerTx = db.transaction(() => {
-      const assistantCount = (
-        db.prepare("SELECT COUNT(*) as count FROM staff_users WHERE role = 'receptionist'").get() as { count: number }
-      ).count;
-      if (assistantCount >= 1) {
+      const existingAssistant = db
+        .prepare("SELECT id, email_verified FROM staff_users WHERE role = 'receptionist' ORDER BY created_at ASC LIMIT 1")
+        .get() as { id: string; email_verified: number } | undefined;
+
+      if (existingAssistant && existingAssistant.email_verified === 1) {
         throw new Error('ASSISTANT_LIMIT_REACHED');
+      }
+
+      if (existingAssistant && existingAssistant.email_verified !== 1) {
+        db.prepare('DELETE FROM email_verification_codes WHERE user_id = ?').run(existingAssistant.id);
+        db.prepare('DELETE FROM staff_users WHERE id = ?').run(existingAssistant.id);
       }
 
       const existing = db.prepare('SELECT id FROM staff_users WHERE email = ?').get(normalizedEmail);
@@ -490,12 +552,17 @@ app.post('/api/auth/setup', async (req, res) => {
 
   try {
     const runSetup = db.transaction(() => {
-      const existing = db
-        .prepare("SELECT COUNT(*) as count FROM staff_users WHERE role = 'doctor'")
-        .get() as { count: number };
-      if (existing.count > 0) {
+      const verifiedDoctorCount = (
+        db
+          .prepare("SELECT COUNT(*) as count FROM staff_users WHERE role = 'doctor' AND email_verified = 1")
+          .get() as { count: number }
+      ).count;
+      if (verifiedDoctorCount > 0) {
         throw new Error('ALREADY_INITIALIZED');
       }
+
+      // Clean up any unverified draft accounts from incomplete setups
+      db.prepare("DELETE FROM staff_users WHERE role = 'doctor' AND email_verified = 0").run();
 
       db.prepare(
         'INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified) VALUES (?, ?, ?, ?, ?, 1, 0)'
@@ -601,7 +668,9 @@ app.post('/api/auth/verify-email', (req, res) => {
   }
 
   const codeRow = db
-    .prepare('SELECT id, code_hash, attempts, expires_at FROM email_verification_codes WHERE user_id = ? ORDER BY created_at DESC LIMIT 1')
+    .prepare(
+      "SELECT id, code_hash, attempts, expires_at FROM email_verification_codes WHERE user_id = ? AND purpose = 'email_verify' ORDER BY created_at DESC LIMIT 1"
+    )
     .get(userRow.id) as
     | { id: string; code_hash: string; attempts: number; expires_at: number }
     | undefined;
@@ -619,7 +688,7 @@ app.post('/api/auth/verify-email', (req, res) => {
     return;
   }
 
-  if (!verifyVerificationCodeHash(normalizedEmail, parsed.data.code, codeRow.code_hash)) {
+  if (!verifyVerificationCodeHash(normalizedEmail, parsed.data.code, codeRow.code_hash, 'email_verify')) {
     recordFailedLogin(rateKey);
     db.prepare('UPDATE email_verification_codes SET attempts = attempts + 1 WHERE id = ?').run(codeRow.id);
     res.status(400).json({ error: 'Incorrect verification code. Please check and try again.' });
@@ -630,7 +699,7 @@ app.post('/api/auth/verify-email', (req, res) => {
     db.prepare(
       "UPDATE staff_users SET email_verified = 1, email_verified_at = datetime('now'), updated_at = datetime('now') WHERE id = ?"
     ).run(userRow.id);
-    db.prepare('DELETE FROM email_verification_codes WHERE user_id = ?').run(userRow.id);
+    db.prepare("DELETE FROM email_verification_codes WHERE user_id = ? AND purpose = 'email_verify'").run(userRow.id);
 
     writeAuditLog({
       actorId: userRow.id,
@@ -704,6 +773,7 @@ app.post('/api/auth/resend-verification', async (req, res) => {
       email: userRow.email,
       fullName: userRow.full_name,
       role: userRow.role,
+      purpose: 'email_verify',
     });
     res.json({
       ok: true,
@@ -716,6 +786,178 @@ app.post('/api/auth/resend-verification', async (req, res) => {
       error: err instanceof Error ? err.message : 'Could not send verification email.',
     });
   }
+});
+
+// Forgot Password — sends a 6-digit reset OTP to the registered email (enumeration-safe)
+app.post('/api/auth/forgot-password', async (req, res) => {
+  if (process.env.NODE_ENV === 'production' && !isEmailProviderConfigured()) {
+    res.status(503).json({
+      error: 'Email service is not configured. Please set RESEND_API_KEY or SMTP settings.',
+    });
+    return;
+  }
+
+  const parsed = forgotPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please provide a valid email address.' });
+    return;
+  }
+
+  const normalizedEmail = parsed.data.email.toLowerCase();
+  const rateKey = `forgot:${req.ip || 'unknown'}:${normalizedEmail}`;
+  const limit = getRateLimitStatus(rateKey);
+  if (limit.blocked) {
+    res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+    res.status(429).json({
+      error: `Too many password reset requests. Try again in ${Math.ceil(limit.retryAfterSeconds / 60)} minutes.`,
+    });
+    return;
+  }
+
+  recordFailedLogin(rateKey);
+
+  const envDoctorEmail = process.env.DOCTOR_EMAIL?.trim().toLowerCase();
+  const envDoctorPassword = process.env.DOCTOR_PASSWORD?.trim();
+  if (envDoctorEmail && envDoctorPassword && normalizedEmail === envDoctorEmail) {
+    res.status(400).json({ error: 'Environment-managed doctor password must be updated in server settings.' });
+    return;
+  }
+
+  const userRow = db
+    .prepare('SELECT id, email, full_name, role, is_active FROM staff_users WHERE email = ?')
+    .get(normalizedEmail) as
+    | { id: string; email: string; full_name: string; role: 'doctor' | 'receptionist'; is_active: number }
+    | undefined;
+
+  if (!userRow || userRow.is_active !== 1) {
+    res.json({
+      ok: true,
+      message: 'If an active account exists for this email, a 6-digit reset code has been sent.',
+    });
+    return;
+  }
+
+  try {
+    const verif = await issueEmailVerification({
+      userId: userRow.id,
+      email: userRow.email,
+      fullName: userRow.full_name,
+      role: userRow.role,
+      purpose: 'password_reset',
+    });
+
+    writeAuditLog({
+      actorId: userRow.id,
+      actorEmail: userRow.email,
+      actorRole: userRow.role,
+      action: 'PASSWORD_RESET_REQUESTED',
+      tableName: 'staff_users',
+      recordId: userRow.id,
+      ipAddress: req.ip,
+    });
+
+    res.json({
+      ok: true,
+      email: userRow.email,
+      deliveryMode: verif.deliveryMode,
+      ...(verif.previewCode ? { previewCode: verif.previewCode } : {}),
+      message: 'If an active account exists for this email, a 6-digit reset code has been sent.',
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Could not send password reset email.',
+    });
+  }
+});
+
+// Reset Password — verifies 6-digit password reset OTP, updates scrypt password hash, verifies email, and signs in
+app.post('/api/auth/reset-password', (req, res) => {
+  const parsed = resetPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Valid email, 6-digit code, and new password (min 8 chars) are required.' });
+    return;
+  }
+
+  const normalizedEmail = parsed.data.email.toLowerCase();
+  const rateKey = `reset:${req.ip || 'unknown'}:${normalizedEmail}`;
+  const limit = getRateLimitStatus(rateKey);
+  if (limit.blocked) {
+    res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+    res.status(429).json({
+      error: `Too many reset attempts. Try again in ${Math.ceil(limit.retryAfterSeconds / 60)} minutes.`,
+    });
+    return;
+  }
+
+  const userRow = db
+    .prepare('SELECT id, email, full_name, role, is_active FROM staff_users WHERE email = ?')
+    .get(normalizedEmail) as
+    | { id: string; email: string; full_name: string; role: 'doctor' | 'receptionist'; is_active: number }
+    | undefined;
+
+  if (!userRow || userRow.is_active !== 1) {
+    recordFailedLogin(rateKey);
+    res.status(400).json({ error: 'Invalid or expired reset code.' });
+    return;
+  }
+
+  const codeRow = db
+    .prepare(
+      "SELECT id, code_hash, attempts, expires_at FROM email_verification_codes WHERE user_id = ? AND purpose = 'password_reset' ORDER BY created_at DESC LIMIT 1"
+    )
+    .get(userRow.id) as
+    | { id: string; code_hash: string; attempts: number; expires_at: number }
+    | undefined;
+
+  if (!codeRow || Date.now() > codeRow.expires_at) {
+    recordFailedLogin(rateKey);
+    res.status(400).json({ error: 'Reset code has expired. Please request a new code.' });
+    return;
+  }
+
+  if (codeRow.attempts >= 5) {
+    recordFailedLogin(rateKey);
+    db.prepare('DELETE FROM email_verification_codes WHERE id = ?').run(codeRow.id);
+    res.status(429).json({ error: 'Too many invalid attempts. Please request a new reset code.' });
+    return;
+  }
+
+  if (!verifyVerificationCodeHash(normalizedEmail, parsed.data.code, codeRow.code_hash, 'password_reset')) {
+    recordFailedLogin(rateKey);
+    db.prepare('UPDATE email_verification_codes SET attempts = attempts + 1 WHERE id = ?').run(codeRow.id);
+    res.status(400).json({ error: 'Incorrect reset code. Please check and try again.' });
+    return;
+  }
+
+  const newHash = hashPassword(parsed.data.newPassword);
+  const resetTx = db.transaction(() => {
+    db.prepare(
+      "UPDATE staff_users SET password_hash = ?, email_verified = 1, email_verified_at = COALESCE(email_verified_at, datetime('now')), updated_at = datetime('now') WHERE id = ?"
+    ).run(newHash, userRow.id);
+    db.prepare('DELETE FROM email_verification_codes WHERE user_id = ?').run(userRow.id);
+
+    writeAuditLog({
+      actorId: userRow.id,
+      actorEmail: userRow.email,
+      actorRole: userRow.role,
+      action: 'PASSWORD_RESET',
+      tableName: 'staff_users',
+      recordId: userRow.id,
+      ipAddress: req.ip,
+    });
+  });
+
+  resetTx();
+  clearFailedLogins(rateKey);
+
+  const user: AuthUser = {
+    id: userRow.id,
+    email: userRow.email,
+    fullName: userRow.full_name,
+    role: userRow.role,
+  };
+  const token = signSessionToken(user);
+  res.json({ token, user });
 });
 
 app.post('/api/auth/login', async (req, res) => {

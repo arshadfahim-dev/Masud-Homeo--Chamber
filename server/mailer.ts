@@ -25,16 +25,22 @@ export async function sendVerificationEmail(params: {
   roleLabel: string;
   code: string;
   expiresMinutes: number;
+  purpose?: 'email_verify' | 'password_reset';
 }): Promise<{ deliveryMode: 'email' | 'preview'; previewCode?: string }> {
   const safeName = escapeHtml(params.fullName);
   const safeRole = escapeHtml(params.roleLabel);
   const safeCode = escapeHtml(params.code);
+  const isReset = params.purpose === 'password_reset';
 
-  const subject = `Masud Homeo Chamber — Email Verification Code (${params.code})`;
+  const subject = isReset
+    ? `Masud Homeo Chamber — Password Reset Code (${params.code})`
+    : `Masud Homeo Chamber — Email Verification Code (${params.code})`;
   const textBody = [
     `Hello ${params.fullName},`,
     '',
-    `Your verification code for ${params.roleLabel} access at Masud Homeo Chamber is:`,
+    isReset
+      ? `Use the code below to reset your password for ${params.roleLabel} access at Masud Homeo Chamber:`
+      : `Your verification code for ${params.roleLabel} access at Masud Homeo Chamber is:`,
     '',
     `    ${params.code}`,
     '',
@@ -46,7 +52,11 @@ export async function sendVerificationEmail(params: {
       <h2 style="margin:0 0 8px 0;font-size:18px;color:#0f766e;">Masud Homeo Chamber</h2>
       <p style="margin:0 0 16px 0;font-size:14px;color:#475569;">Hello ${safeName},</p>
       <p style="margin:0 0 16px 0;font-size:14px;line-height:1.5;color:#334155;">
-        Enter the verification code below to verify your email address for <strong>${safeRole}</strong> access:
+        ${
+          isReset
+            ? `Enter the security code below to reset the password for your <strong>${safeRole}</strong> account:`
+            : `Enter the verification code below to verify your email address for <strong>${safeRole}</strong> access:`
+        }
       </p>
       <div style="margin:18px 0;padding:14px 20px;border-radius:10px;background:#f0fdfa;border:1px solid #99f6e4;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;color:#0f766e;font-family:monospace;">
         ${safeCode}

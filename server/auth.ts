@@ -43,15 +43,26 @@ export function generateVerificationCode(): string {
   return String(crypto.randomInt(100000, 1000000));
 }
 
-export function hashVerificationCode(email: string, code: string): string {
+export type VerificationPurpose = 'email_verify' | 'password_reset';
+
+export function hashVerificationCode(
+  email: string,
+  code: string,
+  purpose: VerificationPurpose = 'email_verify'
+): string {
   return crypto
     .createHmac('sha256', getSessionSecret())
-    .update(`verify:${email.trim().toLowerCase()}:${code.trim()}`)
+    .update(`${purpose}:${email.trim().toLowerCase()}:${code.trim()}`)
     .digest('hex');
 }
 
-export function verifyVerificationCodeHash(email: string, code: string, storedHash: string): boolean {
-  const expected = hashVerificationCode(email, code);
+export function verifyVerificationCodeHash(
+  email: string,
+  code: string,
+  storedHash: string,
+  purpose: VerificationPurpose = 'email_verify'
+): boolean {
+  const expected = hashVerificationCode(email, code, purpose);
   const actualBuf = Buffer.from(expected, 'utf8');
   const storedBuf = Buffer.from(storedHash, 'utf8');
   if (actualBuf.length !== storedBuf.length) return false;
@@ -153,7 +164,7 @@ export function isClinicInitialized(): boolean {
   if (envEmail && envPass) return true;
 
   const row = db
-    .prepare("SELECT COUNT(*) as count FROM staff_users WHERE role = 'doctor' AND is_active = 1")
+    .prepare("SELECT COUNT(*) as count FROM staff_users WHERE role = 'doctor' AND is_active = 1 AND email_verified = 1")
     .get() as { count: number };
   return row.count > 0;
 }

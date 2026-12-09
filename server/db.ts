@@ -33,6 +33,7 @@ export function initDatabase(): void {
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES staff_users(id) ON DELETE CASCADE,
       email TEXT NOT NULL,
+      purpose TEXT NOT NULL DEFAULT 'email_verify',
       code_hash TEXT NOT NULL,
       attempts INTEGER NOT NULL DEFAULT 0,
       expires_at INTEGER NOT NULL,
@@ -191,6 +192,13 @@ export function initDatabase(): void {
     db.exec(`
       ALTER TABLE staff_users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE staff_users ADD COLUMN email_verified_at TEXT DEFAULT NULL;
+    `);
+  }
+
+  const codeCols = db.prepare('PRAGMA table_info(email_verification_codes)').all() as Array<{ name: string }>;
+  if (!codeCols.some((c) => c.name === 'purpose')) {
+    db.exec(`
+      ALTER TABLE email_verification_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'email_verify';
     `);
   }
 

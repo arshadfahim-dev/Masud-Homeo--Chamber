@@ -1,4 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { AuthUser, ChamberInfo } from '@/src/types/clinic';
 
 export interface VerificationChallenge {
@@ -7,12 +8,41 @@ export interface VerificationChallenge {
   previewCode?: string;
 }
 
+interface StatusResponse {
+  initialized?: boolean;
+  hasPendingDoctor?: boolean;
+  hasAssistant?: boolean;
+  hasPendingAssistant?: boolean;
+  doctorEmailHint?: string | null;
+  assistantEmailHint?: string | null;
+  emailProviderConfigured?: boolean;
+  chamber?: ChamberInfo;
+}
+
+interface AuthResponse {
+  token: string;
+  user: AuthUser;
+  error?: string;
+}
+
+interface ChallengeResponse {
+  email?: string;
+  deliveryMode?: 'email' | 'preview';
+  previewCode?: string;
+  message?: string;
+  code?: string;
+  error?: string;
+}
+
 interface AuthContextValue {
   user: AuthUser | null;
   token: string | null;
   initialized: boolean | null;
+  hasPendingDoctor: boolean;
   hasAssistant: boolean;
+  hasPendingAssistant: boolean;
   doctorEmailHint: string | null;
+  assistantEmailHint: string | null;
   emailProviderConfigured: boolean;
   chamber: ChamberInfo | null;
   loading: boolean;
@@ -34,6 +64,8 @@ interface AuthContextValue {
   }) => Promise<VerificationChallenge>;
   verifyEmail: (email: string, code: string) => Promise<void>;
   resendVerification: (email: string) => Promise<VerificationChallenge & { message?: string }>;
+  forgotPassword: (email: string) => Promise<VerificationChallenge & { message?: string }>;
+  resetPassword: (payload: { email: string; code: string; newPassword: string }) => Promise<void>;
   logout: () => Promise<void>;
   apiFetch: (url: string, init?: RequestInit) => Promise<Response>;
   refreshStatus: () => Promise<void>;
@@ -46,25 +78,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [initialized, setInitialized] = useState<boolean | null>(null);
+  const [hasPendingDoctor, setHasPendingDoctor] = useState<boolean>(false);
   const [hasAssistant, setHasAssistant] = useState<boolean>(false);
+  const [hasPendingAssistant, setHasPendingAssistant] = useState<boolean>(false);
   const [doctorEmailHint, setDoctorEmailHint] = useState<string | null>(null);
+  const [assistantEmailHint, setAssistantEmailHint] = useState<string | null>(null);
   const [emailProviderConfigured, setEmailProviderConfigured] = useState<boolean>(false);
   const [chamber, setChamber] = useState<ChamberInfo | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const initialLoadDoneRef = useRef(false);
 
   const refreshStatus = useCallback(async () => {
-    setLoading(true);
+    // Only show full-page boot skeleton before the first status fetch completes;
+    // subsequent refreshes must stay silent so AuthScreen does not unmount mid-OTP flow.
+    if (!initialLoadDoneRef.current) {
+      setLoading(true);
+    }
     try {
       const res = await fetch('/api/auth/status');
-      const data = await res.json();
+      const data = await parseJsonResponse<StatusResponse>(res);
       setInitialized(Boolean(data.initialized));
+      setHasPendingDoctor(Boolean(data.hasPendingDoctor));
       setHasAssistant(Boolean(data.hasAssistant));
+      setHasPendingAssistant(Boolean(data.hasPendingAssistant));
       setDoctorEmailHint(typeof data.doctorEmailHint === 'string' ? data.doctorEmailHint : null);
+      setAssistantEmailHint(typeof data.assistantEmailHint === 'string' ? data.assistantEmailHint : null);
       setEmailProviderConfigured(Boolean(data.emailProviderConfigured));
       if (data.chamber) setChamber(data.chamber);
     } catch {
-      setInitialized(true);
+      if (!initialLoadDoneRef.current) {
+        setInitialized(true);
+      }
     } finally {
+      initialLoadDoneRef.current = true;
       setLoading(false);
     }
   }, []);
@@ -79,7 +125,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
     });
-    const data = await res.json();
+    const data = await parseJsonResponse<ChallengeResponse & Partial<AuthResponse>>(res);
     if (res.status === 403 && data.code === 'EMAIL_NOT_VERIFIED') {
       return {
         email: data.email || email,
@@ -89,6 +135,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     if (!res.ok) {
       throw new Error(data.error || 'Login failed.');
+    }
+    if (!data.token || !data.user) {
+      throw new Error('Incomplete sign-in response.');
     }
     setToken(data.token);
     setUser(data.user);
@@ -107,11 +156,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<ChallengeResponse>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Doctor registration failed.');
       }
-      setInitialized(true);
       refreshStatus();
       return {
         email: data.email || payload.email,
@@ -129,18 +177,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<ChallengeResponse>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Registration failed.');
       }
-      setHasAssistant(true);
+      refreshStatus();
       return {
         email: data.email || payload.email,
         deliveryMode: data.deliveryMode === 'preview' ? 'preview' : 'email',
         previewCode: data.previewCode,
       };
     },
-    []
+    [refreshStatus]
   );
 
   const setup = useCallback(
@@ -157,12 +205,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<ChallengeResponse>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Setup failed.');
       }
-      setInitialized(true);
-      if (payload.receptionistEmail) setHasAssistant(true);
       refreshStatus();
       return {
         email: data.email || payload.email,
@@ -180,7 +226,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, code }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<AuthResponse>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Verification failed.');
       }
@@ -198,7 +244,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<ChallengeResponse>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Could not resend verification code.');
       }
@@ -210,6 +256,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     },
     []
+  );
+
+  const forgotPassword = useCallback(
+    async (email: string): Promise<VerificationChallenge & { message?: string }> => {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const data = await parseJsonResponse<ChallengeResponse>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not initiate password reset.');
+      }
+      return {
+        email: data.email || email,
+        deliveryMode: data.deliveryMode === 'preview' ? 'preview' : 'email',
+        previewCode: data.previewCode,
+        message: data.message,
+      };
+    },
+    []
+  );
+
+  const resetPassword = useCallback(
+    async (payload: { email: string; code: string; newPassword: string }) => {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await parseJsonResponse<AuthResponse>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not reset password.');
+      }
+      setToken(data.token);
+      setUser(data.user);
+      refreshStatus();
+    },
+    [refreshStatus]
   );
 
   const logout = useCallback(async () => {
@@ -253,8 +338,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         token,
         initialized,
+        hasPendingDoctor,
         hasAssistant,
+        hasPendingAssistant,
         doctorEmailHint,
+        assistantEmailHint,
         emailProviderConfigured,
         chamber,
         loading,
@@ -264,6 +352,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setup,
         verifyEmail,
         resendVerification,
+        forgotPassword,
+        resetPassword,
         logout,
         apiFetch,
         refreshStatus,
