@@ -5,6 +5,7 @@ import { Input } from '@/src/components/ui/input';
 import { Label } from '@/src/components/ui/label';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { PatientRecord } from '@/src/types/clinic';
 
 interface FollowUpDialogProps {
@@ -32,9 +33,11 @@ export function FollowUpDialog({ open, onClose, onQueued }: FollowUpDialogProps)
       try {
         const res = await apiFetch(`/api/patients?q=${encodeURIComponent(query)}&limit=8`);
         if (res.ok && active) {
-          const data = await res.json();
+          const data = await parseJsonResponse<{ patients?: PatientRecord[] }>(res);
           setResults(data.patients ?? []);
         }
+      } catch {
+        // Ignore transient search failure
       } finally {
         if (active) setSearching(false);
       }
@@ -60,7 +63,7 @@ export function FollowUpDialog({ open, onClose, onQueued }: FollowUpDialogProps)
           notes,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<{ error?: string }>(res);
       if (!res.ok) {
         setError(data.error || 'Could not queue follow-up visit.');
         return;
@@ -69,6 +72,8 @@ export function FollowUpDialog({ open, onClose, onQueued }: FollowUpDialogProps)
       setSelected(null);
       setNotes('');
       onQueued();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not queue follow-up visit.');
     } finally {
       setSubmitting(false);
     }

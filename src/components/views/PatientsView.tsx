@@ -7,6 +7,7 @@ import { Input } from '@/src/components/ui/input';
 import { Skeleton } from '@/src/components/ui/skeleton';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { PatientRecord } from '@/src/types/clinic';
 
 interface PatientsViewProps {
@@ -27,9 +28,11 @@ export function PatientsView({ onOpenPatient }: PatientsViewProps) {
       try {
         const res = await apiFetch(`/api/patients?q=${encodeURIComponent(searchTerm)}&limit=100`);
         if (res.ok) {
-          const data = await res.json();
+          const data = await parseJsonResponse<{ patients?: PatientRecord[] }>(res);
           setPatients(data.patients ?? []);
         }
+      } catch {
+        // Keep current list on transient error
       } finally {
         setLoading(false);
       }

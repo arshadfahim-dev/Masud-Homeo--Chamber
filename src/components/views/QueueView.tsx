@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/src/components/ui/ca
 import { Skeleton } from '@/src/components/ui/skeleton';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { DashboardData, QueueStatus } from '@/src/types/clinic';
 
 interface QueueViewProps {
@@ -25,8 +26,10 @@ export function QueueView({ onOpenPatient, onOpenConsultation }: QueueViewProps)
     try {
       const res = await apiFetch('/api/dashboard');
       if (res.ok) {
-        setData(await res.json());
+        setData(await parseJsonResponse<DashboardData>(res));
       }
+    } catch {
+      // Ignore transient error
     } finally {
       setLoading(false);
     }

@@ -228,7 +228,12 @@ prescriptionsRouter.put('/visits/:visitId/case-history', requireRole('doctor'), 
   }
 
   const visit = db
-    .prepare('SELECT id, patient_id FROM visits WHERE id = ?')
+    .prepare(`
+      SELECT v.id, v.patient_id
+      FROM visits v
+      JOIN patients p ON p.id = v.patient_id
+      WHERE v.id = ? AND p.deleted_at IS NULL
+    `)
     .get(req.params.visitId) as { id: string; patient_id: string } | undefined;
 
   if (!visit) {
@@ -319,7 +324,12 @@ prescriptionsRouter.post('/visits/:visitId/prescription', requireRole('doctor'),
   }
 
   const visit = db
-    .prepare('SELECT id, patient_id FROM visits WHERE id = ?')
+    .prepare(`
+      SELECT v.id, v.patient_id
+      FROM visits v
+      JOIN patients p ON p.id = v.patient_id
+      WHERE v.id = ? AND p.deleted_at IS NULL
+    `)
     .get(req.params.visitId) as { id: string; patient_id: string } | undefined;
 
   if (!visit) {

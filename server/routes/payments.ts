@@ -2,7 +2,11 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, type AuthenticatedRequest } from '../auth.ts';
-import { db, writeAuditLog } from '../db.ts';
+import { db, getClinicTodayDate, writeAuditLog } from '../db.ts';
+
+function roundMoney(amount: number): number {
+  return Math.round(amount * 100) / 100;
+}
 
 export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth);
@@ -44,7 +48,7 @@ function getNextReceiptNo(): string {
 paymentsRouter.get('/payments', (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const like = `%${q}%`;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getClinicTodayDate();
 
   const payments = q.length > 0
     ? db
@@ -112,7 +116,7 @@ paymentsRouter.get('/payments', (req, res) => {
   const summaryRow = db
     .prepare(`
       SELECT
-        COALESCE(SUM(CASE WHEN substr(pay.created_at, 1, 10) = ? THEN pay.paid_amount ELSE 0 END), 0) as today_income,
+        COALESCE(SUM(CASE WHEN date(pay.created_at, '+6 hours') = ? THEN pay.paid_amount ELSE 0 END), 0) as today_income,
         COALESCE(SUM(pay.paid_amount), 0) as total_collected,
         COALESCE(SUM(pay.due_amount), 0) as total_due
       FROM payments pay
@@ -171,9 +175,9 @@ paymentsRouter.post('/payments', (req: AuthenticatedRequest, res) => {
     }
   }
 
-  const totalAmount = Math.max(0, d.visit_fee + d.medicine_charge - d.discount);
-  const clampedPaid = Math.min(d.paid_amount, totalAmount);
-  const dueAmount = Math.max(0, totalAmount - clampedPaid);
+  const totalAmount = roundMoney(Math.max(0, d.visit_fee + d.medicine_charge - d.discount));
+  const clampedPaid = roundMoney(Math.min(d.paid_amount, totalAmount));
+  const dueAmount = roundMoney(Math.max(0, totalAmount - clampedPaid));
 
   const paymentId = crypto.randomUUID();
   let receiptNo = '';
@@ -245,7 +249,12 @@ paymentsRouter.post('/payments/:id/collect-due', (req: AuthenticatedRequest, res
   }
 
   const existing = db
-    .prepare('SELECT * FROM payments WHERE id = ?')
+    .prepare(`
+      SELECT pay.*
+      FROM payments pay
+      JOIN patients p ON p.id = pay.patient_id
+      WHERE pay.id = ? AND p.deleted_at IS NULL
+    `)
     .get(req.params.id) as
     | {
         id: string;
@@ -305,16 +314,16 @@ paymentsRouter.post('/payments/:id/collect-due', (req: AuthenticatedRequest, res
 
     for (const row of targetRows) {
       if (remainingToApply <= 0) break;
-      const applied = Math.min(remainingToApply, row.due_amount);
+      const applied = roundMoney(Math.min(remainingToApply, row.due_amount));
       if (applied <= 0) continue;
 
-      const newPaid = row.paid_amount + applied;
-      const newDue = Math.max(0, row.due_amount - applied);
+      const newPaid = roundMoney(row.paid_amount + applied);
+      const newDue = roundMoney(Math.max(0, row.due_amount - applied));
       const updatedNotes = `${row.notes || ''}${noteSuffix}`.replace(/^\s*\|\s*/, '').trim();
 
       updateStmt.run(newPaid, newDue, parsed.data.payment_method, updatedNotes, row.id);
       lastUpdatedId = row.id;
-      remainingToApply -= applied;
+      remainingToApply = roundMoney(remainingToApply - applied);
 
       writeAuditLog({
         actorId: req.user?.id,
@@ -409,9 +418,9 @@ paymentsRouter.put('/visits/:visitId/payment', (req: AuthenticatedRequest, res) 
   }
 
   const d = parsed.data;
-  const totalAmount = Math.max(0, d.visit_fee + d.medicine_charge - d.discount);
-  const clampedPaid = Math.min(d.paid_amount, totalAmount);
-  const dueAmount = Math.max(0, totalAmount - clampedPaid);
+  const totalAmount = roundMoney(Math.max(0, d.visit_fee + d.medicine_charge - d.discount));
+  const clampedPaid = roundMoney(Math.min(d.paid_amount, totalAmount));
+  const dueAmount = roundMoney(Math.max(0, totalAmount - clampedPaid));
 
   let targetPaymentId = '';
 

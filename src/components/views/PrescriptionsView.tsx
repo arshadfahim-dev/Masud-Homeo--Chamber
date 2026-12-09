@@ -9,6 +9,7 @@ import { Input } from '@/src/components/ui/input';
 import { Skeleton } from '@/src/components/ui/skeleton';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type {
   ChamberSettings,
   PatientRecord,
@@ -63,9 +64,11 @@ export function PrescriptionsView({ onOpenConsultation }: PrescriptionsViewProps
       try {
         const res = await apiFetch(`/api/prescriptions?q=${encodeURIComponent(q)}`);
         if (res.ok) {
-          const data = await res.json();
+          const data = await parseJsonResponse<{ prescriptions?: PrescriptionListItem[] }>(res);
           setList(data.prescriptions ?? []);
         }
+      } catch {
+        // Keep current list on transient error
       } finally {
         setLoading(false);
       }
@@ -86,7 +89,7 @@ export function PrescriptionsView({ onOpenConsultation }: PrescriptionsViewProps
       try {
         const res = await apiFetch(`/api/patients?q=${encodeURIComponent(patientQuery)}&limit=10`);
         if (res.ok && active) {
-          const data = await res.json();
+          const data = await parseJsonResponse<{ patients?: PatientRecord[] }>(res);
           setPatientResults(data.patients ?? []);
         }
       } catch {
@@ -100,45 +103,66 @@ export function PrescriptionsView({ onOpenConsultation }: PrescriptionsViewProps
   }, [apiFetch, patientQuery, pickerOpen]);
 
   const handleOpenPrint = async (rxId: string) => {
-    const res = await apiFetch(`/api/prescriptions/${rxId}`);
-    if (res.ok) {
-      const data = await res.json();
-      setPrintBundle({
-        chamber: data.chamber,
-        patient: data.patient,
-        prescription: data.prescription,
-        visitDate: data.visit?.visit_date,
-      });
+    try {
+      const res = await apiFetch(`/api/prescriptions/${rxId}`);
+      if (res.ok) {
+        const data = await parseJsonResponse<{
+          chamber: ChamberSettings;
+          patient: PatientRecord;
+          prescription: PrescriptionRecord;
+          visit?: { visit_date?: string };
+        }>(res);
+        setPrintBundle({
+          chamber: data.chamber,
+          patient: data.patient,
+          prescription: data.prescription,
+          visitDate: data.visit?.visit_date,
+        });
+      }
+    } catch {
+      // Ignore transient print load error
     }
   };
 
   const handleOpenReceipt = async (paymentId: string) => {
-    const res = await apiFetch(`/api/payments/${paymentId}`);
-    if (res.ok) {
-      const data = await res.json();
-      setReceiptBundle({
-        chamber: data.chamber,
-        payment: data.payment,
-      });
+    try {
+      const res = await apiFetch(`/api/payments/${paymentId}`);
+      if (res.ok) {
+        const data = await parseJsonResponse<{ chamber: ChamberSettings; payment: PaymentListItem }>(res);
+        setReceiptBundle({
+          chamber: data.chamber,
+          payment: data.payment,
+        });
+      }
+    } catch {
+      // Ignore transient receipt load error
     }
   };
 
   const handleOpenAddPayment = async (rx: PrescriptionListItem) => {
-    const res = await apiFetch(`/api/visits/${rx.visit_id}/clinical`);
-    if (res.ok) {
-      const data = await res.json();
-      setPaymentTarget({
-        patient: data.patient,
-        visitId: rx.visit_id,
-        defaults: {
-          visitFee:
-            data.visit?.visit_type === 'follow_up'
-              ? Number(data.chamber?.default_follow_up_fee ?? 300)
-              : Number(data.chamber?.default_visit_fee ?? 500),
-          followUpFee: Number(data.chamber?.default_follow_up_fee ?? 300),
-          medicineCharge: Number(data.chamber?.default_medicine_charge ?? 200),
-        },
-      });
+    try {
+      const res = await apiFetch(`/api/visits/${rx.visit_id}/clinical`);
+      if (res.ok) {
+        const data = await parseJsonResponse<{
+          patient: PatientRecord;
+          visit?: { visit_type?: string };
+          chamber?: { default_follow_up_fee?: number; default_visit_fee?: number; default_medicine_charge?: number };
+        }>(res);
+        setPaymentTarget({
+          patient: data.patient,
+          visitId: rx.visit_id,
+          defaults: {
+            visitFee:
+              data.visit?.visit_type === 'follow_up'
+                ? Number(data.chamber?.default_follow_up_fee ?? 300)
+                : Number(data.chamber?.default_visit_fee ?? 500),
+            followUpFee: Number(data.chamber?.default_follow_up_fee ?? 300),
+            medicineCharge: Number(data.chamber?.default_medicine_charge ?? 200),
+          },
+        });
+      }
+    } catch {
+      // Ignore transient load error
     }
   };
 
@@ -150,16 +174,15 @@ export function PrescriptionsView({ onOpenConsultation }: PrescriptionsViewProps
         method: 'POST',
         body: JSON.stringify({ patientId, visitType: 'follow_up' }),
       });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        setPickerError(d.error || 'Could not start consultation.');
+      const data = await parseJsonResponse<{ error?: string; visit?: { id: string } }>(res);
+      if (!res.ok || !data.visit) {
+        setPickerError(data.error || 'Could not start consultation.');
         return;
       }
-      const data = await res.json();
       setPickerOpen(false);
       onOpenConsultation(data.visit.id);
-    } catch {
-      setPickerError('Network error. Could not start consultation.');
+    } catch (err) {
+      setPickerError(err instanceof Error ? err.message : 'Network error. Could not start consultation.');
     } finally {
       setCreatingVisit(false);
     }

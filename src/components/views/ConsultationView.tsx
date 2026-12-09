@@ -10,6 +10,7 @@ import { Label } from '@/src/components/ui/label';
 import { Skeleton } from '@/src/components/ui/skeleton';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { ClinicalVisitBundle, PaymentListItem, PaymentMethod, PrescriptionRecord } from '@/src/types/clinic';
 
 const POTENCY_OPTIONS = ['Q', '3X', '6X', '6C', '12C', '30C', '200C', '1M', '10M', '50M', 'CM'];
@@ -86,12 +87,11 @@ export function ConsultationView({ visitId, onBack, onOpenPatient }: Consultatio
     setSavedMsg(null);
     try {
       const res = await apiFetch(`/api/visits/${visitId}/clinical`);
+      const data = await parseJsonResponse<ClinicalVisitBundle & { error?: string }>(res);
       if (!res.ok) {
-        const d = await res.json();
-        setError(d.error || 'Could not load consultation.');
+        setError(data.error || 'Could not load consultation.');
         return;
       }
-      const data = (await res.json()) as ClinicalVisitBundle;
       setBundle(data);
 
       const ch = data.caseHistory;
@@ -207,11 +207,11 @@ export function ConsultationView({ visitId, onBack, onOpenPatient }: Consultatio
         notes: paymentNotes,
       }),
     });
-    const payData = await payRes.json();
+    const payData = await parseJsonResponse<{ error?: string; payment: PaymentListItem }>(payRes);
     if (!payRes.ok) {
       throw new Error(payData.error || 'Could not save visit payment.');
     }
-    return payData.payment as PaymentListItem;
+    return payData.payment;
   };
 
   const handleSavePaymentOnly = async () => {
@@ -266,12 +266,11 @@ export function ConsultationView({ visitId, onBack, onOpenPatient }: Consultatio
           diagnosis,
         }),
       });
+      const chData = await parseJsonResponse<{ error?: string; caseHistory?: ClinicalVisitBundle['caseHistory'] }>(chRes);
       if (!chRes.ok) {
-        const d = await chRes.json();
-        setError(d.error || 'Could not save case history.');
+        setError(chData.error || 'Could not save case history.');
         return;
       }
-      const chData = await chRes.json();
 
       const rxRes = await apiFetch(`/api/visits/${visitId}/prescription`, {
         method: 'POST',
@@ -289,13 +288,11 @@ export function ConsultationView({ visitId, onBack, onOpenPatient }: Consultatio
           })),
         }),
       });
+      const rxData = await parseJsonResponse<{ error?: string; prescription: PrescriptionRecord }>(rxRes);
       if (!rxRes.ok) {
-        const d = await rxRes.json();
-        setError(d.error || 'Could not save prescription.');
+        setError(rxData.error || 'Could not save prescription.');
         return;
       }
-
-      const rxData = (await rxRes.json()) as { prescription: PrescriptionRecord };
 
       let savedPay: PaymentListItem | null | undefined = undefined;
       if (includePayment) {

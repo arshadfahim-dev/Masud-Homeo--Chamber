@@ -15,6 +15,7 @@ import { Skeleton } from '@/src/components/ui/skeleton';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
 import { useTheme } from '@/src/context/ThemeContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { ReportRange, ReportsOverviewData } from '@/src/types/clinic';
 
 interface ReportsViewProps {
@@ -30,16 +31,23 @@ export function ReportsView({ onOpenPatient, onBackHome }: ReportsViewProps) {
   const [data, setData] = useState<ReportsOverviewData | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const loadReports = useCallback(
     async (selectedRange: ReportRange) => {
       if (user?.role !== 'doctor') return;
       setLoading(true);
+      setError(null);
       try {
         const res = await apiFetch(`/api/reports/overview?range=${selectedRange}`);
-        if (res.ok) {
-          setData((await res.json()) as ReportsOverviewData);
+        const body = await parseJsonResponse<ReportsOverviewData & { error?: string }>(res);
+        if (!res.ok) {
+          setError(body.error || 'Could not load clinic reports.');
+          return;
         }
+        setData(body);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not load clinic reports.');
       } finally {
         setLoading(false);
       }
@@ -103,6 +111,12 @@ export function ReportsView({ onOpenPatient, onBackHome }: ReportsViewProps) {
           <span>{exporting ? t.reports.exporting : t.reports.exportCsvBtn}</span>
         </Button>
       </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-4 py-2.5 text-sm text-red-700 dark:text-red-300">
+          {error}
+        </div>
+      )}
 
       {/* Period Filter */}
       <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">

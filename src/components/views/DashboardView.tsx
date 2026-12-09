@@ -12,6 +12,7 @@ import { Label } from '@/src/components/ui/label';
 import { Skeleton } from '@/src/components/ui/skeleton';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { DashboardData, PatientRecord, QueueStatus, StaffMember } from '@/src/types/clinic';
 
 const receptionistSchema = z.object({
@@ -57,15 +58,17 @@ export function DashboardView({ onOpenPatient, onOpenConsultation }: DashboardVi
     try {
       const res = await apiFetch('/api/dashboard');
       if (res.ok) {
-        setDashboard((await res.json()) as DashboardData);
+        setDashboard(await parseJsonResponse<DashboardData>(res));
       }
       if (user?.role === 'doctor') {
         const staffRes = await apiFetch('/api/auth/staff');
         if (staffRes.ok) {
-          const staffData = await staffRes.json();
+          const staffData = await parseJsonResponse<{ staff?: StaffMember[] }>(staffRes);
           setStaffList(staffData.staff ?? []);
         }
       }
+    } catch {
+      // Ignore transient load error
     } finally {
       setLoading(false);
     }
@@ -88,9 +91,11 @@ export function DashboardView({ onOpenPatient, onOpenConsultation }: DashboardVi
       try {
         const res = await apiFetch(`/api/patients?q=${encodeURIComponent(trimmed)}&limit=8`);
         if (res.ok && active) {
-          const data = await res.json();
+          const data = await parseJsonResponse<{ patients?: PatientRecord[] }>(res);
           setSearchResults(data.patients ?? []);
         }
+      } catch {
+        // Ignore transient search failure
       } finally {
         if (active) setSearching(false);
       }
@@ -120,49 +125,65 @@ export function DashboardView({ onOpenPatient, onOpenConsultation }: DashboardVi
   };
 
   const handleQueueReminder = async (patientId: string) => {
-    const res = await apiFetch('/api/visits', {
-      method: 'POST',
-      body: JSON.stringify({ patientId, visitType: 'follow_up' }),
-    });
-    if (res.ok) {
-      await loadDashboard();
+    try {
+      const res = await apiFetch('/api/visits', {
+        method: 'POST',
+        body: JSON.stringify({ patientId, visitType: 'follow_up' }),
+      });
+      if (res.ok) {
+        await loadDashboard();
+      }
+    } catch {
+      // Ignore network error
     }
   };
 
   const onCreateReceptionist = async (values: ReceptionistFormValues) => {
     setStaffError(null);
-    const res = await apiFetch('/api/auth/staff', {
-      method: 'POST',
-      body: JSON.stringify({ ...values, role: 'receptionist' }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setStaffError(data.error || 'Could not create receptionist.');
-      return;
+    try {
+      const res = await apiFetch('/api/auth/staff', {
+        method: 'POST',
+        body: JSON.stringify({ ...values, role: 'receptionist' }),
+      });
+      const data = await parseJsonResponse<{ error?: string }>(res);
+      if (!res.ok) {
+        setStaffError(data.error || 'Could not create receptionist.');
+        return;
+      }
+      staffForm.reset();
+      await loadDashboard();
+    } catch (err) {
+      setStaffError(err instanceof Error ? err.message : 'Could not create receptionist.');
     }
-    staffForm.reset();
-    await loadDashboard();
   };
 
   const toggleStaffActive = async (member: StaffMember) => {
-    const res = await apiFetch(`/api/auth/staff/${member.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isActive: member.is_active !== 1 }),
-    });
-    if (res.ok) await loadDashboard();
+    try {
+      const res = await apiFetch(`/api/auth/staff/${member.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: member.is_active !== 1 }),
+      });
+      if (res.ok) await loadDashboard();
+    } catch {
+      // Ignore network error
+    }
   };
 
   const removeStaffMember = async (member: StaffMember) => {
     setStaffError(null);
-    const res = await apiFetch(`/api/auth/staff/${member.id}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setStaffError(data.error || 'Could not remove assistant.');
-      return;
+    try {
+      const res = await apiFetch(`/api/auth/staff/${member.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const data = await parseJsonResponse<{ error?: string }>(res).catch(() => ({ error: undefined }));
+        setStaffError(data.error || 'Could not remove assistant.');
+        return;
+      }
+      await loadDashboard();
+    } catch (err) {
+      setStaffError(err instanceof Error ? err.message : 'Could not remove assistant.');
     }
-    await loadDashboard();
   };
 
   const todayFormatted = new Intl.DateTimeFormat(lang === 'bn' ? 'bn-BD' : 'en-GB', {
@@ -527,10 +548,6 @@ export function DashboardView({ onOpenPatient, onOpenConsultation }: DashboardVi
                                 {m.full_name} ·{' '}
                                 <span className={m.is_active === 1 ? 'text-teal-600 dark:text-teal-400' : 'text-amber-600'}>
                                   {m.is_active === 1 ? t.home.staffActive : t.home.staffInactive}
-                                </span>
-                                {' · '}
-                                <span className={m.email_verified === 1 ? 'text-teal-600 dark:text-teal-400' : 'text-amber-600'}>
-                                  {m.email_verified === 1 ? t.auth.verifiedBadge : t.auth.unverifiedBadge}
                                 </span>
                               </p>
                               <p className="text-slate-500 truncate">{m.email}</p>

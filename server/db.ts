@@ -1,20 +1,69 @@
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
-const dataDir = path.resolve(process.cwd(), 'data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
+const CLINIC_TIMEZONE = process.env.CLINIC_TIMEZONE?.trim() || 'Asia/Dhaka';
+
+export function getClinicTodayDate(date: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: CLINIC_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
 }
 
-const dbPath = path.join(dataDir, 'clinic.db');
+function resolveWritableDbPath(): { dbPath: string; isEphemeral: boolean } {
+  const customPath = process.env.SQLITE_DB_PATH?.trim();
+  if (customPath) {
+    const dir = path.dirname(path.resolve(customPath));
+    fs.mkdirSync(dir, { recursive: true });
+    return { dbPath: path.resolve(customPath), isEphemeral: false };
+  }
+
+  const isVercel = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+  if (!isVercel) {
+    const localDir = path.resolve(process.cwd(), 'data');
+    try {
+      if (!fs.existsSync(localDir)) {
+        fs.mkdirSync(localDir, { recursive: true });
+      }
+      fs.accessSync(localDir, fs.constants.W_OK);
+      return { dbPath: path.join(localDir, 'clinic.db'), isEphemeral: false };
+    } catch {
+      // Fallback to OS temp dir if workspace root is read-only
+    }
+  }
+
+  const tmpDir = path.join(os.tmpdir(), 'masud-homeo-data');
+  if (!fs.existsSync(tmpDir)) {
+    fs.mkdirSync(tmpDir, { recursive: true });
+  }
+  return { dbPath: path.join(tmpDir, 'clinic.db'), isEphemeral: true };
+}
+
+const { dbPath, isEphemeral } = resolveWritableDbPath();
+export const isEphemeralStorage = isEphemeral;
 export const db = new Database(dbPath);
 
-db.pragma('journal_mode = WAL');
+try {
+  db.pragma('journal_mode = WAL');
+} catch {
+  // Ignore if filesystem does not support WAL
+}
 db.pragma('foreign_keys = ON');
 
+let databaseInitialized = false;
+
 export function initDatabase(): void {
+  if (databaseInitialized) return;
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS staff_users (
       id TEXT PRIMARY KEY,
@@ -23,7 +72,7 @@ export function initDatabase(): void {
       role TEXT NOT NULL CHECK (role IN ('doctor', 'receptionist')),
       password_hash TEXT NOT NULL,
       is_active INTEGER NOT NULL DEFAULT 1,
-      email_verified INTEGER NOT NULL DEFAULT 0,
+      email_verified INTEGER NOT NULL DEFAULT 1,
       email_verified_at TEXT DEFAULT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -190,19 +239,13 @@ export function initDatabase(): void {
   const hasEmailVerified = staffCols.some((c) => c.name === 'email_verified');
   if (!hasEmailVerified) {
     db.exec(`
-      ALTER TABLE staff_users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE staff_users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1;
       ALTER TABLE staff_users ADD COLUMN email_verified_at TEXT DEFAULT NULL;
     `);
   }
 
-  const codeCols = db.prepare('PRAGMA table_info(email_verification_codes)').all() as Array<{ name: string }>;
-  if (!codeCols.some((c) => c.name === 'purpose')) {
-    db.exec(`
-      ALTER TABLE email_verification_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'email_verify';
-    `);
-  }
-
   seedInitialData();
+  databaseInitialized = true;
 }
 
 function seedInitialData(): void {

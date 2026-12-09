@@ -10,6 +10,7 @@ import { Label } from '@/src/components/ui/label';
 import { Skeleton } from '@/src/components/ui/skeleton';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { AuditLogEntry, ChamberSettings, StaffMember } from '@/src/types/clinic';
 
 const settingsFormSchema = z.object({
@@ -80,7 +81,7 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
     try {
       const res = await apiFetch('/api/settings');
       if (res.ok) {
-        const data = (await res.json()) as { settings: ChamberSettings; auditLogs: AuditLogEntry[] };
+        const data = await parseJsonResponse<{ settings: ChamberSettings; auditLogs: AuditLogEntry[] }>(res);
         const s = data.settings;
         form.reset({
           chamber_name: s.chamber_name,
@@ -100,9 +101,11 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
       }
       const staffRes = await apiFetch('/api/auth/staff');
       if (staffRes.ok) {
-        const staffData = await staffRes.json();
+        const staffData = await parseJsonResponse<{ staff?: StaffMember[] }>(staffRes);
         setStaffList(staffData.staff ?? []);
       }
+    } catch {
+      setErrorMsg('Could not load chamber settings.');
     } finally {
       setLoading(false);
     }
@@ -158,18 +161,22 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
   const onSave = async (values: SettingsFormValues) => {
     setSavedMsg(null);
     setErrorMsg(null);
-    const res = await apiFetch('/api/settings', {
-      method: 'PUT',
-      body: JSON.stringify(values),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setErrorMsg(data.error || 'Could not update chamber settings.');
-      return;
+    try {
+      const res = await apiFetch('/api/settings', {
+        method: 'PUT',
+        body: JSON.stringify(values),
+      });
+      const data = await parseJsonResponse<{ error?: string }>(res);
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Could not update chamber settings.');
+        return;
+      }
+      setSavedMsg(t.settings.savedNotice);
+      await refreshStatus();
+      await loadSettings();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not update chamber settings.');
     }
-    setSavedMsg(t.settings.savedNotice);
-    await refreshStatus();
-    await loadSettings();
   };
 
   const handleBackupDownload = async () => {
@@ -206,7 +213,7 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
           role: 'receptionist',
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<{ error?: string }>(res);
       if (!res.ok) {
         setAssistantError(data.error || 'Could not create assistant account.');
         return;
@@ -216,6 +223,8 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
       setAssistantPassword('');
       await refreshStatus();
       await loadSettings();
+    } catch (err) {
+      setAssistantError(err instanceof Error ? err.message : 'Could not create assistant account.');
     } finally {
       setAssistantBusy(false);
     }
@@ -223,27 +232,35 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
 
   const handleToggleAssistant = async (member: StaffMember) => {
     setAssistantError(null);
-    const res = await apiFetch(`/api/auth/staff/${member.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isActive: member.is_active !== 1 }),
-    });
-    if (res.ok) {
-      await loadSettings();
+    try {
+      const res = await apiFetch(`/api/auth/staff/${member.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: member.is_active !== 1 }),
+      });
+      if (res.ok) {
+        await loadSettings();
+      }
+    } catch (err) {
+      setAssistantError(err instanceof Error ? err.message : 'Could not update assistant status.');
     }
   };
 
   const handleRemoveAssistant = async (member: StaffMember) => {
     setAssistantError(null);
-    const res = await apiFetch(`/api/auth/staff/${member.id}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}));
-      setAssistantError(d.error || 'Could not remove assistant.');
-      return;
+    try {
+      const res = await apiFetch(`/api/auth/staff/${member.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const d = await parseJsonResponse<{ error?: string }>(res).catch(() => ({ error: undefined }));
+        setAssistantError(d.error || 'Could not remove assistant.');
+        return;
+      }
+      await refreshStatus();
+      await loadSettings();
+    } catch (err) {
+      setAssistantError(err instanceof Error ? err.message : 'Could not remove assistant.');
     }
-    await refreshStatus();
-    await loadSettings();
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -256,7 +273,7 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
         method: 'POST',
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<{ error?: string }>(res);
       if (!res.ok) {
         setPasswordError(data.error || 'Could not update password.');
         return;
@@ -265,6 +282,8 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
       setNewPassword('');
       setPasswordMsg(t.settings.passwordUpdatedNotice);
       await loadSettings();
+    } catch (err) {
+      setPasswordError(err instanceof Error ? err.message : 'Could not update password.');
     } finally {
       setPasswordBusy(false);
     }
@@ -523,13 +542,6 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
                         }`}
                       >
                         · {m.is_active === 1 ? t.home.staffActive : t.home.staffInactive}
-                      </span>
-                      <span
-                        className={`ml-2 text-xs font-medium ${
-                          m.email_verified === 1 ? 'text-teal-700 dark:text-teal-400' : 'text-amber-600 dark:text-amber-400'
-                        }`}
-                      >
-                        · {m.email_verified === 1 ? t.auth.verifiedBadge : t.auth.unverifiedBadge}
                       </span>
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">{m.email}</p>

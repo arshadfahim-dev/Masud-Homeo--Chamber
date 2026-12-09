@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Input } from '@/src/components/ui/input';
 import { useAuth } from '@/src/context/AuthContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { RemedyRecord } from '@/src/types/clinic';
 
 interface RemedyAutocompleteInputProps {
@@ -22,10 +23,14 @@ export function RemedyAutocompleteInput({
     if (!open) return;
     let active = true;
     const timer = setTimeout(async () => {
-      const res = await apiFetch(`/api/remedies?q=${encodeURIComponent(value.trim())}`);
-      if (res.ok && active) {
-        const data = await res.json();
-        setSuggestions(data.remedies ?? []);
+      try {
+        const res = await apiFetch(`/api/remedies?q=${encodeURIComponent(value.trim())}`);
+        if (res.ok && active) {
+          const data = await parseJsonResponse<{ remedies?: RemedyRecord[] }>(res);
+          setSuggestions(data.remedies ?? []);
+        }
+      } catch {
+        // Ignore transient autocomplete error
       }
     }, 120);
     return () => {

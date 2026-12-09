@@ -12,6 +12,7 @@ import { Label } from '@/src/components/ui/label';
 import { Skeleton } from '@/src/components/ui/skeleton';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { ChamberSettings, PatientProfileData, PaymentListItem, PrescriptionRecord } from '@/src/types/clinic';
 
 const editSchema = z.object({
@@ -65,12 +66,11 @@ export function PatientProfileView({ patientId, onBack, onVisitAdded, onOpenCons
     setError(null);
     try {
       const res = await apiFetch(`/api/patients/${encodeURIComponent(patientId)}`);
+      const data = await parseJsonResponse<PatientProfileData & { error?: string }>(res);
       if (!res.ok) {
-        const d = await res.json();
-        setError(d.error || 'Could not load patient profile.');
+        setError(data.error || 'Could not load patient profile.');
         return;
       }
-      const data = (await res.json()) as PatientProfileData;
       setProfile(data);
       editForm.reset({
         name: data.patient.name,
@@ -81,6 +81,8 @@ export function PatientProfileView({ patientId, onBack, onVisitAdded, onOpenCons
         occupation: data.patient.occupation,
         chief_complaint: data.patient.chief_complaint,
       });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load patient profile.');
     } finally {
       setLoading(false);
     }
@@ -100,14 +102,18 @@ export function PatientProfileView({ patientId, onBack, onVisitAdded, onOpenCons
         method: 'POST',
         body: JSON.stringify({ patientId: profile.patient.id, visitType: 'follow_up' }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<{ error?: string; visit?: { token_number: number } }>(res);
       if (!res.ok) {
         setActionError(data.error || 'Could not add visit.');
         return;
       }
-      setVisitBanner(`Added to today's queue (Token #${data.visit.token_number})`);
+      if (data.visit) {
+        setVisitBanner(`Added to today's queue (Token #${data.visit.token_number})`);
+      }
       await loadProfile();
       onVisitAdded?.();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not add visit.');
     } finally {
       setAddingVisit(false);
     }
@@ -116,31 +122,39 @@ export function PatientProfileView({ patientId, onBack, onVisitAdded, onOpenCons
   const handleSaveEdit = async (values: EditValues) => {
     if (!profile) return;
     setEditError(null);
-    const res = await apiFetch(`/api/patients/${profile.patient.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(values),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setEditError(data.error || 'Could not update patient info.');
-      return;
+    try {
+      const res = await apiFetch(`/api/patients/${profile.patient.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(values),
+      });
+      const data = await parseJsonResponse<{ error?: string }>(res);
+      if (!res.ok) {
+        setEditError(data.error || 'Could not update patient info.');
+        return;
+      }
+      setIsEditing(false);
+      await loadProfile();
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Could not update patient info.');
     }
-    setIsEditing(false);
-    await loadProfile();
   };
 
   const handleConfirmArchive = async () => {
     if (!profile) return;
     setActionError(null);
-    const res = await apiFetch(`/api/patients/${profile.patient.id}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) {
-      const data = await res.json();
-      setActionError(data.error || 'Could not archive patient.');
-      return;
+    try {
+      const res = await apiFetch(`/api/patients/${profile.patient.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const data = await parseJsonResponse<{ error?: string }>(res);
+        setActionError(data.error || 'Could not archive patient.');
+        return;
+      }
+      onBack();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not archive patient.');
     }
-    onBack();
   };
 
   if (loading) {
@@ -482,10 +496,14 @@ export function PatientProfileView({ patientId, onBack, onVisitAdded, onOpenCons
                         variant="outline"
                         size="sm"
                         onClick={async () => {
-                          const res = await apiFetch(`/api/prescriptions/${rx.id}`);
-                          if (res.ok) {
-                            const d = await res.json();
-                            setPrintBundle({ chamber: d.chamber, prescription: d.prescription });
+                          try {
+                            const res = await apiFetch(`/api/prescriptions/${rx.id}`);
+                            if (res.ok) {
+                              const d = await parseJsonResponse<{ chamber: ChamberSettings; prescription: PrescriptionRecord }>(res);
+                              setPrintBundle({ chamber: d.chamber, prescription: d.prescription });
+                            }
+                          } catch {
+                            setActionError('Could not load printable prescription.');
                           }
                         }}
                       >
@@ -536,10 +554,14 @@ export function PatientProfileView({ patientId, onBack, onVisitAdded, onOpenCons
                         variant="outline"
                         size="sm"
                         onClick={async () => {
-                          const res = await apiFetch(`/api/payments/${pay.id}`);
-                          if (res.ok) {
-                            const d = await res.json();
-                            setPrintReceiptBundle({ chamber: d.chamber, payment: d.payment });
+                          try {
+                            const res = await apiFetch(`/api/payments/${pay.id}`);
+                            if (res.ok) {
+                              const d = await parseJsonResponse<{ chamber: ChamberSettings; payment: PaymentListItem }>(res);
+                              setPrintReceiptBundle({ chamber: d.chamber, payment: d.payment });
+                            }
+                          } catch {
+                            setActionError('Could not load printable receipt.');
                           }
                         }}
                       >

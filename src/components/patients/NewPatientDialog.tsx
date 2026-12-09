@@ -8,6 +8,7 @@ import { Input } from '@/src/components/ui/input';
 import { Label } from '@/src/components/ui/label';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { PatientRecord } from '@/src/types/clinic';
 
 const newPatientSchema = z.object({
@@ -55,17 +56,21 @@ export function NewPatientDialog({ open, onClose, onCreated }: NewPatientDialogP
 
   const onSubmit = async (values: NewPatientValues) => {
     setServerError(null);
-    const res = await apiFetch('/api/patients', {
-      method: 'POST',
-      body: JSON.stringify({ ...values, addToQueue: true }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setServerError(data.error || 'Could not register patient.');
-      return;
+    try {
+      const res = await apiFetch('/api/patients', {
+        method: 'POST',
+        body: JSON.stringify({ ...values, addToQueue: true }),
+      });
+      const data = await parseJsonResponse<{ error?: string; patient?: PatientRecord }>(res);
+      if (!res.ok || !data.patient) {
+        setServerError(data.error || 'Could not register patient.');
+        return;
+      }
+      form.reset();
+      onCreated(data.patient);
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : 'Could not register patient.');
     }
-    form.reset();
-    onCreated(data.patient);
   };
 
   return (

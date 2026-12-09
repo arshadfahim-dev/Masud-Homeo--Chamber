@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../auth.ts';
-import { db, writeAuditLog } from '../db.ts';
+import { db, getClinicTodayDate, writeAuditLog } from '../db.ts';
 
 export const reportsAndSettingsRouter = Router();
 reportsAndSettingsRouter.use(requireAuth, requireRole('doctor'));
@@ -48,20 +48,20 @@ function parseRange(raw: unknown): ReportRange {
 
 function buildReportData(range: ReportRange) {
   let bucketExprVisits = "substr(v.visit_date, 1, 10)";
-  let bucketExprPayments = "substr(pay.created_at, 1, 10)";
-  let dateFilterVisits = "v.visit_date >= date('now', '-13 days')";
-  let dateFilterPayments = "substr(pay.created_at, 1, 10) >= date('now', '-13 days')";
+  let bucketExprPayments = "date(pay.created_at, '+6 hours')";
+  let dateFilterVisits = "v.visit_date >= date('now', '+6 hours', '-13 days')";
+  let dateFilterPayments = "date(pay.created_at, '+6 hours') >= date('now', '+6 hours', '-13 days')";
 
   if (range === 'monthly') {
     bucketExprVisits = "substr(v.visit_date, 1, 7)";
-    bucketExprPayments = "substr(pay.created_at, 1, 7)";
-    dateFilterVisits = "v.visit_date >= date('now', '-11 months', 'start of month')";
-    dateFilterPayments = "substr(pay.created_at, 1, 10) >= date('now', '-11 months', 'start of month')";
+    bucketExprPayments = "substr(date(pay.created_at, '+6 hours'), 1, 7)";
+    dateFilterVisits = "v.visit_date >= date('now', '+6 hours', '-11 months', 'start of month')";
+    dateFilterPayments = "date(pay.created_at, '+6 hours') >= date('now', '+6 hours', '-11 months', 'start of month')";
   } else if (range === 'yearly') {
     bucketExprVisits = "substr(v.visit_date, 1, 4)";
-    bucketExprPayments = "substr(pay.created_at, 1, 4)";
-    dateFilterVisits = "v.visit_date >= date('now', '-4 years', 'start of year')";
-    dateFilterPayments = "substr(pay.created_at, 1, 10) >= date('now', '-4 years', 'start of year')";
+    bucketExprPayments = "substr(date(pay.created_at, '+6 hours'), 1, 4)";
+    dateFilterVisits = "v.visit_date >= date('now', '+6 hours', '-4 years', 'start of year')";
+    dateFilterPayments = "date(pay.created_at, '+6 hours') >= date('now', '+6 hours', '-4 years', 'start of year')";
   }
 
   const visitBuckets = db
@@ -88,22 +88,25 @@ function buildReportData(range: ReportRange) {
 
   const mergedMap = new Map<string, { label: string; patients: number; income: number }>();
 
-  // Pre-populate contiguous date labels for clean charts
-  const now = new Date();
+  // Pre-populate contiguous date labels aligned with clinic timezone
+  const todayClinicStr = getClinicTodayDate();
+  const [clinicYear, clinicMonth, clinicDay] = todayClinicStr.split('-').map(Number);
+  const clinicAnchorUtc = Date.UTC(clinicYear, clinicMonth - 1, clinicDay);
+
   if (range === 'daily') {
     for (let i = 13; i >= 0; i--) {
-      const d = new Date(now.getTime() - i * 86400000).toISOString().slice(0, 10);
+      const d = new Date(clinicAnchorUtc - i * 86400000).toISOString().slice(0, 10);
       mergedMap.set(d, { label: d.slice(5), patients: 0, income: 0 });
     }
   } else if (range === 'monthly') {
     for (let i = 11; i >= 0; i--) {
-      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      const d = new Date(Date.UTC(clinicYear, clinicMonth - 1 - i, 1));
       const key = d.toISOString().slice(0, 7);
       mergedMap.set(key, { label: key, patients: 0, income: 0 });
     }
   } else {
     for (let i = 4; i >= 0; i--) {
-      const key = String(now.getUTCFullYear() - i);
+      const key = String(clinicYear - i);
       mergedMap.set(key, { label: key, patients: 0, income: 0 });
     }
   }
@@ -232,7 +235,7 @@ reportsAndSettingsRouter.get('/reports/overview', (req, res) => {
 reportsAndSettingsRouter.get('/reports/export.csv', (req: AuthenticatedRequest, res) => {
   const range = parseRange(req.query.range);
   const report = buildReportData(range);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getClinicTodayDate();
 
   const lines: string[] = [];
   lines.push(['Masud Homeo Chamber Report', `Range: ${range}`, `Generated: ${today}`].map(escapeCsvCell).join(','));
@@ -347,7 +350,7 @@ reportsAndSettingsRouter.put('/settings', (req: AuthenticatedRequest, res) => {
 // GET /api/settings/backup (One-click full clinic data export, excluding credentials)
 // ============================================================================
 reportsAndSettingsRouter.get('/settings/backup', (req: AuthenticatedRequest, res) => {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getClinicTodayDate();
 
   const backup = {
     exportedAt: new Date().toISOString(),

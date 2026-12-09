@@ -9,6 +9,7 @@ import { Label } from '@/src/components/ui/label';
 import { Skeleton } from '@/src/components/ui/skeleton';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type {
   DuePatientItem,
   PaymentListItem,
@@ -51,8 +52,10 @@ export function PaymentsView({ onOpenPatient }: PaymentsViewProps) {
       try {
         const res = await apiFetch(`/api/payments?q=${encodeURIComponent(q)}`);
         if (res.ok) {
-          setData((await res.json()) as PaymentsOverviewData);
+          setData(await parseJsonResponse<PaymentsOverviewData>(res));
         }
+      } catch {
+        // Ignore transient fetch error
       } finally {
         setLoading(false);
       }
@@ -98,7 +101,7 @@ export function PaymentsView({ onOpenPatient }: PaymentsViewProps) {
           applyToAllPatientDues: collectingTarget.collectAllForPatient,
         }),
       });
-      const result = await res.json();
+      const result = await parseJsonResponse<{ error?: string; payment?: PaymentListItem }>(res);
       if (!res.ok) {
         setCollectError(result.error || 'Could not record due payment.');
         return;
@@ -108,6 +111,8 @@ export function PaymentsView({ onOpenPatient }: PaymentsViewProps) {
       if (result.payment) {
         setPrintPayment(result.payment);
       }
+    } catch (err) {
+      setCollectError(err instanceof Error ? err.message : 'Could not record due payment.');
     } finally {
       setCollecting(false);
     }

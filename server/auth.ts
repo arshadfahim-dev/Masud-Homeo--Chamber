@@ -39,36 +39,6 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(keyBuf, derivedBuf);
 }
 
-export function generateVerificationCode(): string {
-  return String(crypto.randomInt(100000, 1000000));
-}
-
-export type VerificationPurpose = 'email_verify' | 'password_reset';
-
-export function hashVerificationCode(
-  email: string,
-  code: string,
-  purpose: VerificationPurpose = 'email_verify'
-): string {
-  return crypto
-    .createHmac('sha256', getSessionSecret())
-    .update(`${purpose}:${email.trim().toLowerCase()}:${code.trim()}`)
-    .digest('hex');
-}
-
-export function verifyVerificationCodeHash(
-  email: string,
-  code: string,
-  storedHash: string,
-  purpose: VerificationPurpose = 'email_verify'
-): boolean {
-  const expected = hashVerificationCode(email, code, purpose);
-  const actualBuf = Buffer.from(expected, 'utf8');
-  const storedBuf = Buffer.from(storedHash, 'utf8');
-  if (actualBuf.length !== storedBuf.length) return false;
-  return crypto.timingSafeEqual(actualBuf, storedBuf);
-}
-
 interface TokenPayload {
   sub: string;
   email: string;
@@ -116,7 +86,6 @@ export function verifySessionToken(token: string): AuthUser | null {
       return null;
     }
 
-    // Confirm user still exists and is active in DB (or matches env doctor override)
     const envDoctorEmail = process.env.DOCTOR_EMAIL?.trim().toLowerCase();
     const envDoctorPassword = process.env.DOCTOR_PASSWORD?.trim();
     if (
@@ -168,7 +137,7 @@ export function isClinicInitialized(): boolean {
   return row.count > 0;
 }
 
-// Login & Verification Rate Limiter (5 failed attempts per 15 minutes per key)
+// Login & Registration Rate Limiter (5 failed attempts per 15 minutes per key)
 interface RateLimitEntry {
   count: number;
   resetAt: number;

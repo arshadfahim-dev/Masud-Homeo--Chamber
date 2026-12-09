@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../auth.ts';
-import { db, writeAuditLog } from '../db.ts';
+import { db, getClinicTodayDate, writeAuditLog } from '../db.ts';
 
 export const patientsRouter = Router();
 patientsRouter.use(requireAuth);
@@ -60,7 +60,7 @@ function getNextTokenForDate(visitDate: string): number {
 // GET /api/dashboard
 // ============================================================================
 patientsRouter.get('/dashboard', (_req, res) => {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getClinicTodayDate();
 
   const statsRow = db
     .prepare(`
@@ -79,7 +79,7 @@ patientsRouter.get('/dashboard', (_req, res) => {
       SELECT COALESCE(SUM(pay.paid_amount), 0) as today_income
       FROM payments pay
       JOIN patients p ON p.id = pay.patient_id
-      WHERE substr(pay.created_at, 1, 10) = ? AND p.deleted_at IS NULL
+      WHERE date(pay.created_at, '+6 hours') = ? AND p.deleted_at IS NULL
     `)
     .get(today) as { today_income: number };
 
@@ -214,7 +214,7 @@ patientsRouter.post('/patients', (req: AuthenticatedRequest, res) => {
   }
 
   const data = parsed.data;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getClinicTodayDate();
   const patientId = crypto.randomUUID();
   let createdRegNo = '';
   let createdVisit: Record<string, unknown> | null = null;
@@ -432,7 +432,7 @@ patientsRouter.post('/visits', (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getClinicTodayDate();
   const visitId = crypto.randomUUID();
   const tokenNumber = getNextTokenForDate(today);
 
@@ -481,7 +481,12 @@ patientsRouter.patch('/visits/:id/status', (req: AuthenticatedRequest, res) => {
   }
 
   const existing = db
-    .prepare('SELECT id, queue_status, patient_id FROM visits WHERE id = ?')
+    .prepare(`
+      SELECT v.id, v.queue_status, v.patient_id
+      FROM visits v
+      JOIN patients p ON p.id = v.patient_id
+      WHERE v.id = ? AND p.deleted_at IS NULL
+    `)
     .get(req.params.id) as { id: string; queue_status: string; patient_id: string } | undefined;
 
   if (!existing) {

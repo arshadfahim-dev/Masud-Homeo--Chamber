@@ -5,6 +5,7 @@ import { Input } from '@/src/components/ui/input';
 import { Label } from '@/src/components/ui/label';
 import { useAuth } from '@/src/context/AuthContext';
 import { useI18n } from '@/src/context/I18nContext';
+import { parseJsonResponse } from '@/src/lib/http';
 import type { PatientRecord, PaymentListItem, PaymentMethod } from '@/src/types/clinic';
 
 interface NewPaymentDialogProps {
@@ -62,10 +63,14 @@ export function NewPaymentDialog({
     if (!open || initialPatient) return;
     let active = true;
     const timer = setTimeout(async () => {
-      const res = await apiFetch(`/api/patients?q=${encodeURIComponent(query)}&limit=6`);
-      if (res.ok && active) {
-        const d = await res.json();
-        setResults(d.patients ?? []);
+      try {
+        const res = await apiFetch(`/api/patients?q=${encodeURIComponent(query)}&limit=6`);
+        if (res.ok && active) {
+          const d = await parseJsonResponse<{ patients?: PatientRecord[] }>(res);
+          setResults(d.patients ?? []);
+        }
+      } catch {
+        // Ignore transient search error
       }
     }, 150);
     return () => {
@@ -109,12 +114,14 @@ export function NewPaymentDialog({
           notes,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await parseJsonResponse<{ error?: string; payment?: PaymentListItem }>(res);
+      if (!res.ok || !data.payment) {
         setError(data.error || 'Could not record payment.');
         return;
       }
       onCreated(data.payment);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not record payment.');
     } finally {
       setSubmitting(false);
     }
