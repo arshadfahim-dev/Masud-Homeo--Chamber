@@ -1,0 +1,6 @@
+{
+  "name": "Masud Homeo Chamber",
+  "description": "Homeopathic Clinic Management web app for Dr. Mazharul Islam Masud, Bangladesh.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
