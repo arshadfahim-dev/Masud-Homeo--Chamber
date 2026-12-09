@@ -134,7 +134,7 @@ export function verifySessionToken(token: string): AuthUser | null {
     }
 
     const row = db
-      .prepare('SELECT id, email, full_name, role, is_active, email_verified FROM staff_users WHERE id = ?')
+      .prepare('SELECT id, email, full_name, role, is_active FROM staff_users WHERE id = ?')
       .get(payload.sub) as
       | {
           id: string;
@@ -142,11 +142,10 @@ export function verifySessionToken(token: string): AuthUser | null {
           full_name: string;
           role: StaffRole;
           is_active: number;
-          email_verified: number;
         }
       | undefined;
 
-    if (!row || row.is_active !== 1 || row.email_verified !== 1) return null;
+    if (!row || row.is_active !== 1) return null;
     return {
       id: row.id,
       email: row.email,
@@ -164,7 +163,7 @@ export function isClinicInitialized(): boolean {
   if (envEmail && envPass) return true;
 
   const row = db
-    .prepare("SELECT COUNT(*) as count FROM staff_users WHERE role = 'doctor' AND is_active = 1 AND email_verified = 1")
+    .prepare("SELECT COUNT(*) as count FROM staff_users WHERE role = 'doctor' AND is_active = 1")
     .get() as { count: number };
   return row.count > 0;
 }

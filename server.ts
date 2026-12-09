@@ -176,30 +176,9 @@ app.get('/api/health', (_req, res) => {
 // ============================================================================
 app.get('/api/auth/status', (_req, res) => {
   const initialized = isClinicInitialized();
-  const verifiedAssistantRow = db
-    .prepare(
-      "SELECT email FROM staff_users WHERE role = 'receptionist' AND email_verified = 1 ORDER BY created_at ASC LIMIT 1"
-    )
-    .get() as { email: string } | undefined;
-  const pendingAssistantRow = db
-    .prepare(
-      "SELECT email FROM staff_users WHERE role = 'receptionist' AND email_verified = 0 ORDER BY created_at ASC LIMIT 1"
-    )
-    .get() as { email: string } | undefined;
-  const verifiedDoctorRow = db
-    .prepare(
-      "SELECT email FROM staff_users WHERE role = 'doctor' AND is_active = 1 AND email_verified = 1 ORDER BY created_at ASC LIMIT 1"
-    )
-    .get() as { email: string } | undefined;
-  const pendingDoctorRow = db
-    .prepare(
-      "SELECT email FROM staff_users WHERE role = 'doctor' AND is_active = 1 AND email_verified = 0 ORDER BY created_at ASC LIMIT 1"
-    )
-    .get() as { email: string } | undefined;
-
-  const envDoctorEmail = process.env.DOCTOR_EMAIL?.trim().toLowerCase();
-  const envDoctorPassword = process.env.DOCTOR_PASSWORD?.trim();
-  const doctorEmailSource = envDoctorEmail && envDoctorPassword ? envDoctorEmail : verifiedDoctorRow?.email;
+  const assistantRow = db
+    .prepare("SELECT COUNT(*) as count FROM staff_users WHERE role = 'receptionist'")
+    .get() as { count: number };
 
   const settings = db
     .prepare('SELECT chamber_name, chamber_name_bn, doctor_name, doctor_name_bn, qualifications FROM settings LIMIT 1')
@@ -216,12 +195,7 @@ app.get('/api/auth/status', (_req, res) => {
   res.json({
     initialized,
     hasDoctor: initialized,
-    hasPendingDoctor: !initialized && Boolean(pendingDoctorRow),
-    hasAssistant: Boolean(verifiedAssistantRow),
-    hasPendingAssistant: !verifiedAssistantRow && Boolean(pendingAssistantRow),
-    doctorEmailHint: doctorEmailSource ? maskEmail(doctorEmailSource) : null,
-    assistantEmailHint: verifiedAssistantRow ? maskEmail(verifiedAssistantRow.email) : null,
-    emailProviderConfigured: isEmailProviderConfigured(),
+    hasAssistant: assistantRow.count > 0,
     chamber: settings ?? {
       chamber_name: 'Masud Homeo Chamber',
       chamber_name_bn: 'মাসুদ হোমিও চেম্বার',
@@ -232,15 +206,8 @@ app.get('/api/auth/status', (_req, res) => {
   });
 });
 
-// Doctor Registration on Login Page (creates primary doctor when uninitialized or pending verification, or replaces single verified doctor with current password verification)
-app.post('/api/auth/register-doctor', async (req, res) => {
-  if (process.env.NODE_ENV === 'production' && !isEmailProviderConfigured()) {
-    res.status(503).json({
-      error: 'Email verification service is not configured. Please set RESEND_API_KEY or SMTP settings.',
-    });
-    return;
-  }
-
+// Doctor Registration (strictly limited to 1 primary Doctor; signs in immediately)
+app.post('/api/auth/register-doctor', (req, res) => {
   const rateKey = `docreg:${req.ip || 'unknown'}`;
   const limit = getRateLimitStatus(rateKey);
   if (limit.blocked) {
@@ -268,109 +235,50 @@ app.post('/api/auth/register-doctor', async (req, res) => {
   const normalizedEmail = parsed.data.email.toLowerCase();
   const newDoctorId = crypto.randomUUID();
   const newHash = hashPassword(parsed.data.password);
-  let wasReplacement = false;
 
   try {
     const tx = db.transaction(() => {
       const existingDoctor = db
-        .prepare(
-          "SELECT id, email, full_name, password_hash, email_verified FROM staff_users WHERE role = 'doctor' ORDER BY created_at ASC LIMIT 1"
-        )
-        .get() as
-        | { id: string; email: string; full_name: string; password_hash: string; email_verified: number }
-        | undefined;
+        .prepare("SELECT id FROM staff_users WHERE role = 'doctor' LIMIT 1")
+        .get() as { id: string } | undefined;
+
+      if (existingDoctor) {
+        throw new Error('DOCTOR_ALREADY_EXISTS');
+      }
 
       const emailOwner = db
-        .prepare('SELECT id, role FROM staff_users WHERE email = ?')
-        .get(normalizedEmail) as { id: string; role: string } | undefined;
-
-      if (emailOwner && emailOwner.role !== 'doctor') {
-        throw new Error('EMAIL_USED_BY_ASSISTANT');
+        .prepare('SELECT id FROM staff_users WHERE email = ?')
+        .get(normalizedEmail);
+      if (emailOwner) {
+        throw new Error('EMAIL_EXISTS');
       }
 
-      if (!existingDoctor) {
-        db.prepare(
-          'INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified) VALUES (?, ?, ?, ?, ?, 1, 0)'
-        ).run(newDoctorId, normalizedEmail, parsed.data.fullName, 'doctor', newHash);
+      db.prepare(
+        "INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'))"
+      ).run(newDoctorId, normalizedEmail, parsed.data.fullName, 'doctor', newHash);
 
-        writeAuditLog({
-          actorId: newDoctorId,
-          actorEmail: normalizedEmail,
-          actorRole: 'doctor',
-          action: 'DOCTOR_REGISTERED',
-          tableName: 'staff_users',
-          recordId: newDoctorId,
-          newData: { email: normalizedEmail, full_name: parsed.data.fullName, role: 'doctor' },
-          ipAddress: req.ip,
-        });
-      } else if (existingDoctor.email_verified !== 1) {
-        // Unverified pending doctor draft can be cleanly replaced before ownership is verified
-        db.prepare('DELETE FROM email_verification_codes WHERE user_id = ?').run(existingDoctor.id);
-        db.prepare(
-          "UPDATE staff_users SET id = ?, email = ?, full_name = ?, password_hash = ?, is_active = 1, email_verified = 0, email_verified_at = NULL, updated_at = datetime('now') WHERE id = ?"
-        ).run(newDoctorId, normalizedEmail, parsed.data.fullName, newHash, existingDoctor.id);
-
-        writeAuditLog({
-          actorId: newDoctorId,
-          actorEmail: normalizedEmail,
-          actorRole: 'doctor',
-          action: 'DOCTOR_REGISTERED',
-          tableName: 'staff_users',
-          recordId: newDoctorId,
-          newData: { email: normalizedEmail, full_name: parsed.data.fullName, role: 'doctor' },
-          ipAddress: req.ip,
-        });
-      } else {
-        wasReplacement = true;
-        const currentPass = parsed.data.currentDoctorPassword ?? '';
-        if (!currentPass) {
-          throw new Error('CURRENT_PASSWORD_REQUIRED');
-        }
-        if (!verifyPassword(currentPass, existingDoctor.password_hash)) {
-          throw new Error('INVALID_CURRENT_PASSWORD');
-        }
-
-        db.prepare('DELETE FROM email_verification_codes WHERE user_id = ?').run(existingDoctor.id);
-        // Rotate ID and reset email_verified so older tokens are invalidated immediately and new email must be verified
-        db.prepare(
-          "UPDATE staff_users SET id = ?, email = ?, full_name = ?, password_hash = ?, is_active = 1, email_verified = 0, email_verified_at = NULL, updated_at = datetime('now') WHERE id = ?"
-        ).run(newDoctorId, normalizedEmail, parsed.data.fullName, newHash, existingDoctor.id);
-
-        writeAuditLog({
-          actorId: newDoctorId,
-          actorEmail: normalizedEmail,
-          actorRole: 'doctor',
-          action: 'DOCTOR_ACCOUNT_REPLACED',
-          tableName: 'staff_users',
-          recordId: newDoctorId,
-          oldData: { email: existingDoctor.email, full_name: existingDoctor.full_name },
-          newData: { email: normalizedEmail, full_name: parsed.data.fullName },
-          ipAddress: req.ip,
-        });
-      }
+      writeAuditLog({
+        actorId: newDoctorId,
+        actorEmail: normalizedEmail,
+        actorRole: 'doctor',
+        action: 'DOCTOR_REGISTERED',
+        tableName: 'staff_users',
+        recordId: newDoctorId,
+        newData: { email: normalizedEmail, full_name: parsed.data.fullName, role: 'doctor' },
+        ipAddress: req.ip,
+      });
     });
 
     tx();
   } catch (err) {
     recordFailedLogin(rateKey);
     if (err instanceof Error) {
-      if (err.message === 'EMAIL_USED_BY_ASSISTANT') {
-        res.status(409).json({ error: 'This email is already assigned to the assistant account.' });
+      if (err.message === 'DOCTOR_ALREADY_EXISTS') {
+        res.status(409).json({ error: 'Doctor account is already registered. Please sign in.' });
         return;
       }
-      if (err.message === 'CURRENT_PASSWORD_REQUIRED') {
-        res.status(401).json({ error: 'Current doctor password is required to register or replace the doctor account.' });
-        return;
-      }
-      if (err.message === 'INVALID_CURRENT_PASSWORD') {
-        writeAuditLog({
-          actorEmail: normalizedEmail,
-          action: 'DOCTOR_REASSIGN_FAILED',
-          tableName: 'staff_users',
-          recordId: 'doctor',
-          ipAddress: req.ip,
-        });
-        res.status(401).json({ error: 'Current doctor password is incorrect.' });
+      if (err.message === 'EMAIL_EXISTS') {
+        res.status(409).json({ error: 'An account with this email already exists.' });
         return;
       }
     }
@@ -379,38 +287,20 @@ app.post('/api/auth/register-doctor', async (req, res) => {
   }
 
   clearFailedLogins(rateKey);
-  try {
-    const verif = await issueEmailVerification({
-      userId: newDoctorId,
-      email: normalizedEmail,
-      fullName: parsed.data.fullName,
-      role: 'doctor',
-    });
-
-    res.status(wasReplacement ? 200 : 201).json({
-      requiresVerification: true,
-      email: normalizedEmail,
-      deliveryMode: verif.deliveryMode,
-      ...(verif.previewCode ? { previewCode: verif.previewCode } : {}),
-    });
-  } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Could not send verification email.',
-    });
-  }
+  const user: AuthUser = {
+    id: newDoctorId,
+    email: normalizedEmail,
+    fullName: parsed.data.fullName,
+    role: 'doctor',
+  };
+  const token = signSessionToken(user);
+  res.status(201).json({ token, user });
 });
 
-// Assistant-only public registration (strictly limited to ONE assistant; requires email verification before login)
-app.post('/api/auth/register-assistant', async (req, res) => {
+// Assistant Registration (strictly limited to 1 Assistant; signs in immediately)
+app.post('/api/auth/register-assistant', (req, res) => {
   if (!isClinicInitialized()) {
-    res.status(400).json({ error: 'Chamber doctor setup must be completed first.' });
-    return;
-  }
-
-  if (process.env.NODE_ENV === 'production' && !isEmailProviderConfigured()) {
-    res.status(503).json({
-      error: 'Email verification service is not configured. Please set RESEND_API_KEY or SMTP settings.',
-    });
+    res.status(400).json({ error: 'Doctor account must be registered first.' });
     return;
   }
 
@@ -444,17 +334,11 @@ app.post('/api/auth/register-assistant', async (req, res) => {
 
   try {
     const registerTx = db.transaction(() => {
-      const existingAssistant = db
-        .prepare("SELECT id, email_verified FROM staff_users WHERE role = 'receptionist' ORDER BY created_at ASC LIMIT 1")
-        .get() as { id: string; email_verified: number } | undefined;
-
-      if (existingAssistant && existingAssistant.email_verified === 1) {
+      const assistantCount = (
+        db.prepare("SELECT COUNT(*) as count FROM staff_users WHERE role = 'receptionist'").get() as { count: number }
+      ).count;
+      if (assistantCount >= 1) {
         throw new Error('ASSISTANT_LIMIT_REACHED');
-      }
-
-      if (existingAssistant && existingAssistant.email_verified !== 1) {
-        db.prepare('DELETE FROM email_verification_codes WHERE user_id = ?').run(existingAssistant.id);
-        db.prepare('DELETE FROM staff_users WHERE id = ?').run(existingAssistant.id);
       }
 
       const existing = db.prepare('SELECT id FROM staff_users WHERE email = ?').get(normalizedEmail);
@@ -463,7 +347,7 @@ app.post('/api/auth/register-assistant', async (req, res) => {
       }
 
       db.prepare(
-        'INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified) VALUES (?, ?, ?, ?, ?, 1, 0)'
+        "INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'))"
       ).run(assistantId, normalizedEmail, parsed.data.fullName, 'receptionist', hash);
 
       writeAuditLog({
@@ -482,7 +366,7 @@ app.post('/api/auth/register-assistant', async (req, res) => {
   } catch (err) {
     recordFailedLogin(rateKey);
     if (err instanceof Error && err.message === 'ASSISTANT_LIMIT_REACHED') {
-      res.status(409).json({ error: 'Only one assistant account is allowed. Contact the doctor to manage access.' });
+      res.status(409).json({ error: 'Assistant account is already registered. Please sign in.' });
       return;
     }
     if (err instanceof Error && err.message === 'EMAIL_EXISTS') {
@@ -494,25 +378,14 @@ app.post('/api/auth/register-assistant', async (req, res) => {
   }
 
   clearFailedLogins(rateKey);
-  try {
-    const verif = await issueEmailVerification({
-      userId: assistantId,
-      email: normalizedEmail,
-      fullName: parsed.data.fullName,
-      role: 'receptionist',
-    });
-
-    res.status(201).json({
-      requiresVerification: true,
-      email: normalizedEmail,
-      deliveryMode: verif.deliveryMode,
-      ...(verif.previewCode ? { previewCode: verif.previewCode } : {}),
-    });
-  } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Could not send verification email.',
-    });
-  }
+  const user: AuthUser = {
+    id: assistantId,
+    email: normalizedEmail,
+    fullName: parsed.data.fullName,
+    role: 'receptionist',
+  };
+  const token = signSessionToken(user);
+  res.status(201).json({ token, user });
 });
 
 app.post('/api/auth/setup', async (req, res) => {
@@ -1049,43 +922,6 @@ app.post('/api/auth/login', async (req, res) => {
     return;
   }
 
-  // Strictly block login until email is verified
-  if (row.email_verified !== 1) {
-    clearFailedLogins(rateKey);
-    writeAuditLog({
-      actorId: row.id,
-      actorEmail: row.email,
-      actorRole: row.role,
-      action: 'LOGIN_BLOCKED_UNVERIFIED',
-      tableName: 'staff_users',
-      recordId: row.id,
-      ipAddress: req.ip,
-    });
-
-    try {
-      const verif = await issueEmailVerification({
-        userId: row.id,
-        email: row.email,
-        fullName: row.full_name,
-        role: row.role,
-      });
-      res.status(403).json({
-        error: 'Your email address is not verified yet. Enter the verification code sent to your email.',
-        code: 'EMAIL_NOT_VERIFIED',
-        email: row.email,
-        deliveryMode: verif.deliveryMode,
-        ...(verif.previewCode ? { previewCode: verif.previewCode } : {}),
-      });
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Email verification required, but verification email could not be sent.',
-        code: 'EMAIL_NOT_VERIFIED',
-        email: row.email,
-      });
-    }
-    return;
-  }
-
   clearFailedLogins(rateKey);
   const user: AuthUser = {
     id: row.id,
@@ -1198,7 +1034,7 @@ app.post('/api/auth/staff', requireAuth, requireRole('doctor'), (req: Authentica
   const id = crypto.randomUUID();
   const hash = hashPassword(parsed.data.password);
   db.prepare(
-    'INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified) VALUES (?, ?, ?, ?, ?, 1, 0)'
+    "INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'))"
   ).run(id, normalizedEmail, parsed.data.fullName, 'receptionist', hash);
 
   writeAuditLog({
@@ -1219,7 +1055,7 @@ app.post('/api/auth/staff', requireAuth, requireRole('doctor'), (req: Authentica
       full_name: parsed.data.fullName,
       role: 'receptionist',
       is_active: 1,
-      email_verified: 0,
+      email_verified: 1,
     },
   });
 });
