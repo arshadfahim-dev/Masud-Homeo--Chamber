@@ -1,0 +1,622 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Phase 4 Rule 1: Global Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Phase 3: Hardened Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrapDoctor() {
+      return isVerified() && request.auth.token.email.lower() == 'mdarshadfahim5@gmail.com';
+    }
+
+    function isDoctor() {
+      return isBootstrapDoctor() || (
+        isVerified()
+        && exists(/databases/$(database)/documents/staff_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/staff_users/$(request.auth.uid)).data.role == 'doctor'
+        && get(/databases/$(database)/documents/staff_users/$(request.auth.uid)).data.is_active == true
+      );
+    }
+
+    function isInvitedAssistant() {
+      return isVerified()
+        && exists(/databases/$(database)/documents/staff_invites/assistant)
+        && get(/databases/$(database)/documents/staff_invites/assistant).data.is_active == true
+        && get(/databases/$(database)/documents/staff_invites/assistant).data.email.lower() == request.auth.token.email.lower();
+    }
+
+    function isActiveAssistant() {
+      return isInvitedAssistant()
+        && exists(/databases/$(database)/documents/staff_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/staff_users/$(request.auth.uid)).data.role == 'receptionist'
+        && get(/databases/$(database)/documents/staff_users/$(request.auth.uid)).data.is_active == true;
+    }
+
+    function isClinicStaff() {
+      return isDoctor() || isActiveAssistant();
+    }
+
+    function isClinicDoc(data) {
+      return data.clinicId is string && data.clinicId == 'masud-homeo-chamber';
+    }
+
+    // Validation Helpers (Anti-Update-Gap)
+    function isValidStaffUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'full_name', 'role', 'is_active', 'clinicId', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['uid', 'email', 'full_name', 'role', 'is_active', 'clinicId', 'created_at', 'updated_at'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && data.full_name is string && data.full_name.size() >= 2 && data.full_name.size() <= 100
+        && data.role in ['doctor', 'receptionist']
+        && data.is_active is bool
+        && isClinicDoc(data)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll(['email', 'full_name', 'is_active', 'clinicId', 'created_by', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['email', 'full_name', 'is_active', 'clinicId', 'created_by', 'created_at', 'updated_at'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && data.full_name is string && data.full_name.size() >= 2 && data.full_name.size() <= 100
+        && data.is_active is bool
+        && isClinicDoc(data)
+        && isValidId(data.created_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidChamberSettings(data) {
+      return data.keys().hasAll([
+          'chamber_name', 'chamber_name_bn', 'doctor_name', 'doctor_name_bn',
+          'qualifications', 'registration_body', 'chamber_address', 'chamber_phone',
+          'logo_url', 'default_visit_fee', 'default_follow_up_fee', 'default_medicine_charge',
+          'clinicId', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'chamber_name', 'chamber_name_bn', 'doctor_name', 'doctor_name_bn',
+          'qualifications', 'registration_body', 'chamber_address', 'chamber_phone',
+          'logo_url', 'default_visit_fee', 'default_follow_up_fee', 'default_medicine_charge',
+          'clinicId', 'updated_at'
+        ])
+        && data.chamber_name is string && data.chamber_name.size() >= 2 && data.chamber_name.size() <= 150
+        && data.chamber_name_bn is string && data.chamber_name_bn.size() <= 150
+        && data.doctor_name is string && data.doctor_name.size() >= 2 && data.doctor_name.size() <= 150
+        && data.doctor_name_bn is string && data.doctor_name_bn.size() <= 150
+        && data.qualifications is string && data.qualifications.size() <= 250
+        && data.registration_body is string && data.registration_body.size() <= 250
+        && data.chamber_address is string && data.chamber_address.size() <= 300
+        && data.chamber_phone is string && data.chamber_phone.size() <= 60
+        && data.logo_url is string && data.logo_url.size() <= 600000
+        && data.default_visit_fee is number && data.default_visit_fee >= 0 && data.default_visit_fee <= 100000
+        && data.default_follow_up_fee is number && data.default_follow_up_fee >= 0 && data.default_follow_up_fee <= 100000
+        && data.default_medicine_charge is number && data.default_medicine_charge >= 0 && data.default_medicine_charge <= 100000
+        && isClinicDoc(data)
+        && data.updated_at is timestamp;
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['patients_seq', 'prescriptions_seq', 'payments_seq', 'clinicId', 'updated_at'])
+        && data.keys().hasOnly(['patients_seq', 'prescriptions_seq', 'payments_seq', 'clinicId', 'updated_at'])
+        && data.patients_seq is int && data.patients_seq >= 0
+        && data.prescriptions_seq is int && data.prescriptions_seq >= 0
+        && data.payments_seq is int && data.payments_seq >= 0
+        && isClinicDoc(data)
+        && data.updated_at is timestamp;
+    }
+
+    function isValidPatient(data) {
+      return data.keys().hasAll([
+          'registration_no', 'name', 'age', 'gender', 'mobile',
+          'address', 'occupation', 'chief_complaint', 'deleted_at',
+          'clinicId', 'created_by', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'registration_no', 'name', 'age', 'gender', 'mobile',
+          'address', 'occupation', 'chief_complaint', 'deleted_at',
+          'clinicId', 'created_by', 'created_at', 'updated_at'
+        ])
+        && data.registration_no is string && data.registration_no.size() >= 4 && data.registration_no.size() <= 20 && data.registration_no.matches('^HC-[0-9]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.age is int && data.age >= 0 && data.age <= 130
+        && data.gender in ['male', 'female', 'other']
+        && data.mobile is string && data.mobile.size() >= 6 && data.mobile.size() <= 25
+        && data.address is string && data.address.size() <= 250
+        && data.occupation is string && data.occupation.size() <= 120
+        && data.chief_complaint is string && data.chief_complaint.size() <= 500
+        && (data.deleted_at == null || data.deleted_at is timestamp)
+        && isClinicDoc(data)
+        && isValidId(data.created_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidVisit(data) {
+      return data.keys().hasAll([
+          'patient_id', 'visit_date', 'visit_type', 'queue_status',
+          'token_number', 'notes', 'clinicId', 'created_by', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'patient_id', 'visit_date', 'visit_type', 'queue_status',
+          'token_number', 'notes', 'clinicId', 'created_by', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.patient_id)
+        && data.visit_date is string && data.visit_date.size() == 10 && data.visit_date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.visit_type in ['new', 'follow_up']
+        && data.queue_status in ['waiting', 'in_progress', 'done']
+        && data.token_number is int && data.token_number >= 1 && data.token_number <= 10000
+        && data.notes is string && data.notes.size() <= 500
+        && isClinicDoc(data)
+        && isValidId(data.created_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidCaseHistory(data) {
+      return data.keys().hasAll([
+          'visit_id', 'patient_id', 'chief_complaints', 'present_illness',
+          'mental_symptoms', 'appetite', 'thirst', 'sweat', 'sleep',
+          'thermal_reaction', 'bowel_bladder', 'past_history', 'family_history',
+          'diagnosis', 'clinicId', 'created_by', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'visit_id', 'patient_id', 'chief_complaints', 'present_illness',
+          'mental_symptoms', 'appetite', 'thirst', 'sweat', 'sleep',
+          'thermal_reaction', 'bowel_bladder', 'past_history', 'family_history',
+          'diagnosis', 'clinicId', 'created_by', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.visit_id)
+        && isValidId(data.patient_id)
+        && data.chief_complaints is string && data.chief_complaints.size() <= 2000
+        && data.present_illness is string && data.present_illness.size() <= 2000
+        && data.mental_symptoms is string && data.mental_symptoms.size() <= 2000
+        && data.appetite is string && data.appetite.size() <= 500
+        && data.thirst is string && data.thirst.size() <= 500
+        && data.sweat is string && data.sweat.size() <= 500
+        && data.sleep is string && data.sleep.size() <= 500
+        && data.thermal_reaction is string && data.thermal_reaction.size() <= 300
+        && data.bowel_bladder is string && data.bowel_bladder.size() <= 500
+        && data.past_history is string && data.past_history.size() <= 2000
+        && data.family_history is string && data.family_history.size() <= 2000
+        && data.diagnosis is string && data.diagnosis.size() <= 500
+        && isClinicDoc(data)
+        && isValidId(data.created_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidRemedy(data) {
+      return data.keys().hasAll(['name', 'common_name', 'category', 'available_potencies', 'clinicId', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['name', 'common_name', 'category', 'available_potencies', 'clinicId', 'created_at', 'updated_at'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
+        && data.common_name is string && data.common_name.size() <= 150
+        && data.category is string && data.category.size() <= 100
+        && data.available_potencies is string && data.available_potencies.size() <= 300
+        && isClinicDoc(data)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidPrescriptionItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'remedy_name', 'potency', 'dose', 'instructions', 'duration', 'sort_order'])
+        && item.keys().hasOnly(['id', 'remedy_name', 'potency', 'dose', 'instructions', 'duration', 'sort_order'])
+        && item.id is string && item.id.size() >= 1 && item.id.size() <= 128
+        && item.remedy_name is string && item.remedy_name.size() >= 1 && item.remedy_name.size() <= 150
+        && item.potency is string && item.potency.size() <= 50
+        && item.dose is string && item.dose.size() <= 150
+        && item.instructions is string && item.instructions.size() <= 300
+        && item.duration is string && item.duration.size() <= 100
+        && item.sort_order is int && item.sort_order >= 0 && item.sort_order <= 50;
+    }
+
+    function isValidPrescription(data) {
+      return data.keys().hasAll([
+          'prescription_no', 'visit_id', 'patient_id', 'diagnosis',
+          'advice', 'next_follow_up_date', 'items', 'clinicId',
+          'created_by', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'prescription_no', 'visit_id', 'patient_id', 'diagnosis',
+          'advice', 'next_follow_up_date', 'items', 'clinicId',
+          'created_by', 'created_at', 'updated_at'
+        ])
+        && data.prescription_no is string && data.prescription_no.size() >= 4 && data.prescription_no.size() <= 20 && data.prescription_no.matches('^RX-[0-9]+$')
+        && isValidId(data.visit_id)
+        && isValidId(data.patient_id)
+        && data.diagnosis is string && data.diagnosis.size() <= 500
+        && data.advice is string && data.advice.size() <= 2000
+        && (data.next_follow_up_date == null || (data.next_follow_up_date is string && data.next_follow_up_date.size() == 10 && data.next_follow_up_date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 20 && isValidPrescriptionItem(data.items[0])
+        && isClinicDoc(data)
+        && isValidId(data.created_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'receipt_no', 'visit_id', 'patient_id', 'visit_fee', 'medicine_charge',
+          'discount', 'total_amount', 'paid_amount', 'due_amount',
+          'payment_method', 'notes', 'clinicId', 'received_by', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'receipt_no', 'visit_id', 'patient_id', 'visit_fee', 'medicine_charge',
+          'discount', 'total_amount', 'paid_amount', 'due_amount',
+          'payment_method', 'notes', 'clinicId', 'received_by', 'created_at', 'updated_at'
+        ])
+        && data.receipt_no is string && data.receipt_no.size() >= 4 && data.receipt_no.size() <= 20 && data.receipt_no.matches('^MR-[0-9]+$')
+        && (data.visit_id == null || isValidId(data.visit_id))
+        && isValidId(data.patient_id)
+        && data.visit_fee is number && data.visit_fee >= 0 && data.visit_fee <= 100000
+        && data.medicine_charge is number && data.medicine_charge >= 0 && data.medicine_charge <= 100000
+        && data.discount is number && data.discount >= 0 && data.discount <= 100000
+        && data.total_amount is number && data.total_amount >= 0 && data.total_amount <= 200000
+        && data.paid_amount is number && data.paid_amount >= 0 && data.paid_amount <= 200000
+        && data.due_amount is number && data.due_amount >= 0 && data.due_amount <= 200000
+        && data.paid_amount + data.due_amount >= data.total_amount - 0.02
+        && data.paid_amount + data.due_amount <= data.total_amount + 0.02
+        && (
+          (data.visit_fee + data.medicine_charge - data.discount <= 0 && data.total_amount == 0)
+          || (data.total_amount >= (data.visit_fee + data.medicine_charge - data.discount) - 0.02
+              && data.total_amount <= (data.visit_fee + data.medicine_charge - data.discount) + 0.02)
+        )
+        && data.payment_method in ['cash', 'bkash', 'nagad']
+        && data.notes is string && data.notes.size() <= 500
+        && isClinicDoc(data)
+        && isValidId(data.received_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actor_id', 'actor_email', 'actor_role', 'action', 'table_name', 'record_id', 'clinicId', 'created_at'])
+        && data.keys().hasOnly(['actor_id', 'actor_email', 'actor_role', 'action', 'table_name', 'record_id', 'clinicId', 'created_at'])
+        && isValidId(data.actor_id)
+        && data.actor_email is string && data.actor_email.size() <= 150
+        && data.actor_role is string && data.actor_role.size() <= 30
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 100
+        && data.table_name is string && data.table_name.size() >= 1 && data.table_name.size() <= 60
+        && data.record_id is string && data.record_id.size() >= 1 && data.record_id.size() <= 128
+        && isClinicDoc(data)
+        && data.created_at is timestamp;
+    }
+
+    // Startup connectivity check document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Staff Users (PII isolated to owner or Doctor)
+    match /staff_users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isDoctor());
+      allow list: if isDoctor() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidStaffUser(incoming())
+        && incoming().uid == request.auth.uid
+        && userId == request.auth.uid
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && (
+          (isBootstrapDoctor() && incoming().role == 'doctor' && incoming().is_active == true)
+          || (isInvitedAssistant() && incoming().role == 'receptionist' && incoming().is_active == true)
+        );
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidStaffUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().clinicId == existing().clinicId
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          (isDoctor() && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'is_active', 'updated_at']))
+          || (isOwner(userId) && incoming().role == existing().role && incoming().is_active == existing().is_active && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'updated_at']))
+        );
+      allow delete: if isVerified() && isValidId(userId) && isDoctor() && userId != request.auth.uid;
+    }
+
+    // Doctor-managed Assistant Invite Slot
+    match /staff_invites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isDoctor() || (isVerified() && inviteId == 'assistant' && resource != null && resource.data.email.lower() == request.auth.token.email.lower()));
+      allow list: if isDoctor() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(inviteId)
+        && inviteId == 'assistant'
+        && isValidStaffInvite(incoming())
+        && incoming().created_by == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isDoctor();
+      allow update: if isVerified()
+        && isValidId(inviteId)
+        && inviteId == 'assistant'
+        && isValidStaffInvite(incoming())
+        && incoming().clinicId == existing().clinicId
+        && incoming().created_by == existing().created_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'full_name', 'is_active', 'updated_at'])
+        && isDoctor();
+      allow delete: if isVerified() && isValidId(inviteId) && inviteId == 'assistant' && isDoctor();
+    }
+
+    // Chamber Settings (Staff read, Doctor write)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isClinicStaff() && (resource == null || isClinicDoc(resource.data));
+      allow list: if isClinicStaff() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(settingId)
+        && settingId == 'chamber'
+        && isValidChamberSettings(incoming())
+        && incoming().updated_at == request.time
+        && isDoctor();
+      allow update: if isVerified()
+        && isValidId(settingId)
+        && settingId == 'chamber'
+        && isValidChamberSettings(incoming())
+        && incoming().clinicId == existing().clinicId
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'chamber_name', 'chamber_name_bn', 'doctor_name', 'doctor_name_bn',
+          'qualifications', 'registration_body', 'chamber_address', 'chamber_phone',
+          'logo_url', 'default_visit_fee', 'default_follow_up_fee', 'default_medicine_charge',
+          'updated_at'
+        ])
+        && isDoctor();
+      allow delete: if false;
+    }
+
+    // Sequential Counters
+    match /counters/{counterId} {
+      allow get: if isValidId(counterId) && isClinicStaff() && (resource == null || isClinicDoc(resource.data));
+      allow list: if isClinicStaff() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(counterId)
+        && counterId == 'sequences'
+        && isValidCounter(incoming())
+        && incoming().updated_at == request.time
+        && isClinicStaff();
+      allow update: if isVerified()
+        && isValidId(counterId)
+        && counterId == 'sequences'
+        && isValidCounter(incoming())
+        && incoming().clinicId == existing().clinicId
+        && incoming().patients_seq >= existing().patients_seq
+        && incoming().prescriptions_seq >= existing().prescriptions_seq
+        && incoming().payments_seq >= existing().payments_seq
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['patients_seq', 'prescriptions_seq', 'payments_seq', 'updated_at'])
+        && isClinicStaff();
+      allow delete: if false;
+    }
+
+    // Patients
+    match /patients/{patientId} {
+      allow get: if isValidId(patientId) && isClinicStaff() && (resource == null || isClinicDoc(resource.data));
+      allow list: if isClinicStaff() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(patientId)
+        && isValidPatient(incoming())
+        && incoming().created_by == request.auth.uid
+        && incoming().deleted_at == null
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isClinicStaff();
+      allow update: if isVerified()
+        && isValidId(patientId)
+        && isValidPatient(incoming())
+        && incoming().clinicId == existing().clinicId
+        && incoming().registration_no == existing().registration_no
+        && incoming().created_by == existing().created_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && isClinicStaff()
+        && (
+          (existing().deleted_at == null && incoming().deleted_at == null && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'age', 'gender', 'mobile', 'address', 'occupation', 'chief_complaint', 'updated_at']))
+          || (isDoctor() && existing().deleted_at == null && incoming().deleted_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['deleted_at', 'updated_at']))
+        );
+      allow delete: if false;
+    }
+
+    // Visits & Queue
+    match /visits/{visitId} {
+      allow get: if isValidId(visitId) && isClinicStaff() && (resource == null || isClinicDoc(resource.data));
+      allow list: if isClinicStaff() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(visitId)
+        && isValidVisit(incoming())
+        && incoming().created_by == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isClinicStaff()
+        && exists(/databases/$(database)/documents/patients/$(incoming().patient_id));
+      allow update: if isVerified()
+        && isValidId(visitId)
+        && isValidVisit(incoming())
+        && incoming().clinicId == existing().clinicId
+        && incoming().patient_id == existing().patient_id
+        && incoming().visit_date == existing().visit_date
+        && incoming().visit_type == existing().visit_type
+        && incoming().token_number == existing().token_number
+        && incoming().created_by == existing().created_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['queue_status', 'notes', 'updated_at'])
+        && isClinicStaff();
+      allow delete: if false;
+    }
+
+    // Case Histories (Doctor-only clinical records)
+    match /case_histories/{visitId} {
+      allow get: if isValidId(visitId) && isClinicStaff() && (resource == null || isClinicDoc(resource.data));
+      allow list: if isClinicStaff() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(visitId)
+        && isValidCaseHistory(incoming())
+        && incoming().visit_id == visitId
+        && incoming().created_by == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isDoctor()
+        && exists(/databases/$(database)/documents/visits/$(visitId))
+        && get(/databases/$(database)/documents/visits/$(visitId)).data.patient_id == incoming().patient_id
+        && exists(/databases/$(database)/documents/patients/$(incoming().patient_id));
+      allow update: if isVerified()
+        && isValidId(visitId)
+        && isValidCaseHistory(incoming())
+        && incoming().clinicId == existing().clinicId
+        && incoming().visit_id == existing().visit_id
+        && incoming().patient_id == existing().patient_id
+        && incoming().created_by == existing().created_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'chief_complaints', 'present_illness', 'mental_symptoms', 'appetite',
+          'thirst', 'sweat', 'sleep', 'thermal_reaction', 'bowel_bladder',
+          'past_history', 'family_history', 'diagnosis', 'updated_at'
+        ])
+        && isDoctor();
+      allow delete: if false;
+    }
+
+    // Remedies Catalog
+    match /remedies/{remedyId} {
+      allow get: if isValidId(remedyId) && isClinicStaff() && (resource == null || isClinicDoc(resource.data));
+      allow list: if isClinicStaff() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(remedyId)
+        && isValidRemedy(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isDoctor();
+      allow update: if isVerified()
+        && isValidId(remedyId)
+        && isValidRemedy(incoming())
+        && incoming().clinicId == existing().clinicId
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'common_name', 'category', 'available_potencies', 'updated_at'])
+        && isDoctor();
+      allow delete: if isVerified() && isValidId(remedyId) && isDoctor();
+    }
+
+    // Prescriptions (Doctor creates/updates; Staff reads)
+    match /prescriptions/{prescriptionId} {
+      allow get: if isValidId(prescriptionId) && isClinicStaff() && (resource == null || isClinicDoc(resource.data));
+      allow list: if isClinicStaff() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(prescriptionId)
+        && isValidPrescription(incoming())
+        && incoming().created_by == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isDoctor()
+        && exists(/databases/$(database)/documents/visits/$(incoming().visit_id))
+        && get(/databases/$(database)/documents/visits/$(incoming().visit_id)).data.patient_id == incoming().patient_id
+        && exists(/databases/$(database)/documents/patients/$(incoming().patient_id));
+      allow update: if isVerified()
+        && isValidId(prescriptionId)
+        && isValidPrescription(incoming())
+        && incoming().clinicId == existing().clinicId
+        && incoming().prescription_no == existing().prescription_no
+        && incoming().visit_id == existing().visit_id
+        && incoming().patient_id == existing().patient_id
+        && incoming().created_by == existing().created_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['diagnosis', 'advice', 'next_follow_up_date', 'items', 'updated_at'])
+        && isDoctor();
+      allow delete: if false;
+    }
+
+    // Payments & Dues
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isClinicStaff() && (resource == null || isClinicDoc(resource.data));
+      allow list: if isClinicStaff() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(paymentId)
+        && isValidPayment(incoming())
+        && incoming().received_by == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isClinicStaff()
+        && exists(/databases/$(database)/documents/patients/$(incoming().patient_id))
+        && (incoming().visit_id == null || exists(/databases/$(database)/documents/visits/$(incoming().visit_id)));
+      allow update: if isVerified()
+        && isValidId(paymentId)
+        && isValidPayment(incoming())
+        && incoming().clinicId == existing().clinicId
+        && incoming().receipt_no == existing().receipt_no
+        && incoming().visit_id == existing().visit_id
+        && incoming().patient_id == existing().patient_id
+        && incoming().received_by == existing().received_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && isClinicStaff()
+        && (
+          // Action 1: Due Collection (fees & total immutable; paid can only increase)
+          (
+            incoming().visit_fee == existing().visit_fee
+            && incoming().medicine_charge == existing().medicine_charge
+            && incoming().discount == existing().discount
+            && incoming().total_amount == existing().total_amount
+            && incoming().paid_amount >= existing().paid_amount
+            && incoming().due_amount <= existing().due_amount
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paid_amount', 'due_amount', 'payment_method', 'notes', 'updated_at'])
+          )
+          // Action 2: Visit-linked consultation billing update
+          || (
+            existing().visit_id != null
+            && incoming().diff(existing()).affectedKeys().hasOnly(['visit_fee', 'medicine_charge', 'discount', 'total_amount', 'paid_amount', 'due_amount', 'payment_method', 'notes', 'updated_at'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Audit Logs (Append-only)
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isDoctor() && (resource == null || isClinicDoc(resource.data));
+      allow list: if isDoctor() && isClinicDoc(resource.data);
+      allow create: if isVerified()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().actor_id == request.auth.uid
+        && incoming().actor_email.lower() == request.auth.token.email.lower()
+        && incoming().created_at == request.time
+        && isClinicStaff();
+      allow update, delete: if false;
+    }
+  }
+}

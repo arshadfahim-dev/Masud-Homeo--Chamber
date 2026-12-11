@@ -1,0 +1,254 @@
+{
+  "entities": {
+    "StaffUser": {
+      "title": "Staff User",
+      "description": "Authenticated Doctor or Assistant profile for the clinic.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["doctor", "receptionist"] },
+        "is_active": { "type": "boolean" },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "full_name", "role", "is_active", "clinicId", "created_at", "updated_at"]
+    },
+    "StaffInvite": {
+      "title": "Assistant Invite",
+      "description": "Single authorized front-desk assistant email slot managed by the Doctor.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "is_active": { "type": "boolean" },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "full_name", "is_active", "clinicId", "created_by", "created_at", "updated_at"]
+    },
+    "ChamberSettings": {
+      "title": "Chamber Settings",
+      "description": "Letterhead, doctor credentials, and default consultation fees.",
+      "type": "object",
+      "properties": {
+        "chamber_name": { "type": "string", "minLength": 2, "maxLength": 150 },
+        "chamber_name_bn": { "type": "string", "maxLength": 150 },
+        "doctor_name": { "type": "string", "minLength": 2, "maxLength": 150 },
+        "doctor_name_bn": { "type": "string", "maxLength": 150 },
+        "qualifications": { "type": "string", "maxLength": 250 },
+        "registration_body": { "type": "string", "maxLength": 250 },
+        "chamber_address": { "type": "string", "maxLength": 300 },
+        "chamber_phone": { "type": "string", "maxLength": 60 },
+        "logo_url": { "type": "string", "maxLength": 600000 },
+        "default_visit_fee": { "type": "number" },
+        "default_follow_up_fee": { "type": "number" },
+        "default_medicine_charge": { "type": "number" },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chamber_name", "doctor_name", "default_visit_fee", "default_follow_up_fee", "default_medicine_charge", "clinicId", "updated_at"]
+    },
+    "SequenceCounter": {
+      "title": "Sequence Counter",
+      "description": "Atomic sequential number counter for registration, prescription, and receipt numbers.",
+      "type": "object",
+      "properties": {
+        "patients_seq": { "type": "integer" },
+        "prescriptions_seq": { "type": "integer" },
+        "payments_seq": { "type": "integer" },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patients_seq", "prescriptions_seq", "payments_seq", "clinicId", "updated_at"]
+    },
+    "Patient": {
+      "title": "Patient",
+      "description": "Registered patient record with HC-XXXX registration number.",
+      "type": "object",
+      "properties": {
+        "registration_no": { "type": "string", "pattern": "^HC-[0-9]+$", "maxLength": 20 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "age": { "type": "integer" },
+        "gender": { "type": "string", "enum": ["male", "female", "other"] },
+        "mobile": { "type": "string", "minLength": 6, "maxLength": 25 },
+        "address": { "type": "string", "maxLength": 250 },
+        "occupation": { "type": "string", "maxLength": 120 },
+        "chief_complaint": { "type": "string", "maxLength": 500 },
+        "deleted_at": { "type": "string", "format": "date-time" },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["registration_no", "name", "age", "gender", "mobile", "clinicId", "created_by", "created_at", "updated_at"]
+    },
+    "Visit": {
+      "title": "Visit",
+      "description": "Patient visit and daily queue token entry.",
+      "type": "object",
+      "properties": {
+        "patient_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visit_date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "visit_type": { "type": "string", "enum": ["new", "follow_up"] },
+        "queue_status": { "type": "string", "enum": ["waiting", "in_progress", "done"] },
+        "token_number": { "type": "integer" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patient_id", "visit_date", "visit_type", "queue_status", "token_number", "clinicId", "created_by", "created_at", "updated_at"]
+    },
+    "CaseHistory": {
+      "title": "Case History",
+      "description": "Homeopathic constitutional case-taking notes per visit.",
+      "type": "object",
+      "properties": {
+        "visit_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "patient_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "chief_complaints": { "type": "string", "maxLength": 2000 },
+        "present_illness": { "type": "string", "maxLength": 2000 },
+        "mental_symptoms": { "type": "string", "maxLength": 2000 },
+        "appetite": { "type": "string", "maxLength": 500 },
+        "thirst": { "type": "string", "maxLength": 500 },
+        "sweat": { "type": "string", "maxLength": 500 },
+        "sleep": { "type": "string", "maxLength": 500 },
+        "thermal_reaction": { "type": "string", "maxLength": 300 },
+        "bowel_bladder": { "type": "string", "maxLength": 500 },
+        "past_history": { "type": "string", "maxLength": 2000 },
+        "family_history": { "type": "string", "maxLength": 2000 },
+        "diagnosis": { "type": "string", "maxLength": 500 },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["visit_id", "patient_id", "clinicId", "created_by", "created_at", "updated_at"]
+    },
+    "Remedy": {
+      "title": "Homeopathic Remedy",
+      "description": "Master homeopathic remedy catalog for prescription autocomplete.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "common_name": { "type": "string", "maxLength": 150 },
+        "category": { "type": "string", "maxLength": 100 },
+        "available_potencies": { "type": "string", "maxLength": 300 },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "common_name", "category", "available_potencies", "clinicId", "created_at", "updated_at"]
+    },
+    "Prescription": {
+      "title": "Prescription",
+      "description": "Issued homeopathic prescription with bounded remedy items.",
+      "type": "object",
+      "properties": {
+        "prescription_no": { "type": "string", "pattern": "^RX-[0-9]+$", "maxLength": 20 },
+        "visit_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "patient_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "diagnosis": { "type": "string", "maxLength": 500 },
+        "advice": { "type": "string", "maxLength": 2000 },
+        "next_follow_up_date": { "type": "string", "maxLength": 10 },
+        "items": { "type": "array" },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["prescription_no", "visit_id", "patient_id", "items", "clinicId", "created_by", "created_at", "updated_at"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Consultation and medicine receipt with due tracking.",
+      "type": "object",
+      "properties": {
+        "receipt_no": { "type": "string", "pattern": "^MR-[0-9]+$", "maxLength": 20 },
+        "visit_id": { "type": "string", "maxLength": 128 },
+        "patient_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visit_fee": { "type": "number" },
+        "medicine_charge": { "type": "number" },
+        "discount": { "type": "number" },
+        "total_amount": { "type": "number" },
+        "paid_amount": { "type": "number" },
+        "due_amount": { "type": "number" },
+        "payment_method": { "type": "string", "enum": ["cash", "bkash", "nagad"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "received_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["receipt_no", "patient_id", "visit_fee", "medicine_charge", "discount", "total_amount", "paid_amount", "due_amount", "payment_method", "clinicId", "received_by", "created_at", "updated_at"]
+    },
+    "AuditLog": {
+      "title": "Audit Log",
+      "description": "Append-only security and clinic activity audit trail.",
+      "type": "object",
+      "properties": {
+        "actor_id": { "type": "string", "maxLength": 128 },
+        "actor_email": { "type": "string", "maxLength": 150 },
+        "actor_role": { "type": "string", "maxLength": 30 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "table_name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "record_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clinicId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "table_name", "record_id", "clinicId", "created_at"]
+    }
+  },
+  "firestore": {
+    "/staff_users/{userId}": {
+      "schema": { "$ref": "#/entities/StaffUser" },
+      "description": "Authenticated Doctor and Assistant staff profiles keyed by Firebase Auth UID."
+    },
+    "/staff_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Doctor-managed single Assistant authorization document."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ChamberSettings" },
+      "description": "Chamber letterhead, doctor details, and default fees."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/SequenceCounter" },
+      "description": "Atomic sequential ID counters for HC, RX, and MR numbers."
+    },
+    "/patients/{patientId}": {
+      "schema": { "$ref": "#/entities/Patient" },
+      "description": "Clinic patient records."
+    },
+    "/visits/{visitId}": {
+      "schema": { "$ref": "#/entities/Visit" },
+      "description": "Patient visit and queue entries."
+    },
+    "/case_histories/{visitId}": {
+      "schema": { "$ref": "#/entities/CaseHistory" },
+      "description": "Doctor case-history records keyed by visit ID."
+    },
+    "/remedies/{remedyId}": {
+      "schema": { "$ref": "#/entities/Remedy" },
+      "description": "Homeopathic remedies catalog."
+    },
+    "/prescriptions/{prescriptionId}": {
+      "schema": { "$ref": "#/entities/Prescription" },
+      "description": "Doctor-issued prescriptions."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Patient fee receipts and dues."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable activity audit log."
+    }
+  }
+}

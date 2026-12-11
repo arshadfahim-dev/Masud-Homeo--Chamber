@@ -45,14 +45,8 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [assistantName, setAssistantName] = useState('');
   const [assistantEmail, setAssistantEmail] = useState('');
-  const [assistantPassword, setAssistantPassword] = useState('');
   const [assistantError, setAssistantError] = useState<string | null>(null);
   const [assistantBusy, setAssistantBusy] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [passwordMsg, setPasswordMsg] = useState<string | null>(null);
-  const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [passwordBusy, setPasswordBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const form = useForm<SettingsFormValues>({
@@ -209,22 +203,20 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
         body: JSON.stringify({
           fullName: assistantName,
           email: assistantEmail,
-          password: assistantPassword,
           role: 'receptionist',
         }),
       });
       const data = await parseJsonResponse<{ error?: string }>(res);
       if (!res.ok) {
-        setAssistantError(data.error || 'Could not create assistant account.');
+        setAssistantError(data.error || 'Could not authorize assistant email.');
         return;
       }
       setAssistantName('');
       setAssistantEmail('');
-      setAssistantPassword('');
       await refreshStatus();
       await loadSettings();
     } catch (err) {
-      setAssistantError(err instanceof Error ? err.message : 'Could not create assistant account.');
+      setAssistantError(err instanceof Error ? err.message : 'Could not authorize assistant email.');
     } finally {
       setAssistantBusy(false);
     }
@@ -260,32 +252,6 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
       await loadSettings();
     } catch (err) {
       setAssistantError(err instanceof Error ? err.message : 'Could not remove assistant.');
-    }
-  };
-
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPasswordError(null);
-    setPasswordMsg(null);
-    setPasswordBusy(true);
-    try {
-      const res = await apiFetch('/api/auth/change-password', {
-        method: 'POST',
-        body: JSON.stringify({ currentPassword, newPassword }),
-      });
-      const data = await parseJsonResponse<{ error?: string }>(res);
-      if (!res.ok) {
-        setPasswordError(data.error || 'Could not update password.');
-        return;
-      }
-      setCurrentPassword('');
-      setNewPassword('');
-      setPasswordMsg(t.settings.passwordUpdatedNotice);
-      await loadSettings();
-    } catch (err) {
-      setPasswordError(err instanceof Error ? err.message : 'Could not update password.');
-    } finally {
-      setPasswordBusy(false);
     }
   };
 
@@ -474,7 +440,7 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
         </Card>
       </form>
 
-      {/* Assistant Access Management (1 Doctor + 1 Assistant) */}
+      {/* Assistant Access Management (1 Doctor + 1 Assistant via Google Sign-In) */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">{t.home.receptionistSectionTitle}</CardTitle>
@@ -489,8 +455,10 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
 
           {assistants.length === 0 ? (
             <form onSubmit={handleCreateAssistant} className="space-y-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">{t.home.noReceptionistYet}</p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Add your Assistant&apos;s Google (Gmail) address below so they can sign in with Google once without registering.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <Label htmlFor="set-asst-name" className="text-xs">{t.auth.receptionistNameLabel}</Label>
                   <Input
@@ -502,24 +470,13 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="set-asst-email" className="text-xs">{t.auth.receptionistEmailLabel}</Label>
+                  <Label htmlFor="set-asst-email" className="text-xs">{t.auth.receptionistEmailLabel} (Gmail)</Label>
                   <Input
                     id="set-asst-email"
                     type="email"
                     value={assistantEmail}
                     onChange={(e) => setAssistantEmail(e.target.value)}
-                    placeholder="assistant@chamber.com"
-                    required
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="set-asst-pass" className="text-xs">{t.auth.receptionistPasswordLabel}</Label>
-                  <Input
-                    id="set-asst-pass"
-                    type="password"
-                    value={assistantPassword}
-                    onChange={(e) => setAssistantPassword(e.target.value)}
-                    placeholder="Min 8 characters"
+                    placeholder="assistant@gmail.com"
                     required
                   />
                 </div>
@@ -546,7 +503,7 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">{m.email}</p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <Button type="button" variant="outline" size="sm" onClick={() => handleToggleAssistant(m)}>
                       {m.is_active === 1 ? t.home.deactivate : t.home.activate}
                     </Button>
@@ -565,54 +522,6 @@ export function SettingsView({ onBackHome }: SettingsViewProps) {
               ))}
             </div>
           )}
-        </CardContent>
-      </Card>
-
-      {/* Account Password Update */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t.settings.passwordCardTitle}</CardTitle>
-          <CardDescription>{t.settings.passwordCardDesc}</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleChangePassword} className="space-y-4">
-            {passwordError && (
-              <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-4 py-2 text-xs text-red-700 dark:text-red-300">
-                {passwordError}
-              </div>
-            )}
-            {passwordMsg && (
-              <div className="rounded-lg border border-teal-200 dark:border-teal-900 bg-teal-50 dark:bg-teal-950/50 px-4 py-2 text-xs text-teal-800 dark:text-teal-200">
-                {passwordMsg}
-              </div>
-            )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <Label htmlFor="st-cur-pass" className="text-xs">{t.settings.currentPasswordLabel}</Label>
-                <Input
-                  id="st-cur-pass"
-                  type="password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="st-new-pass" className="text-xs">{t.settings.newPasswordLabel}</Label>
-                <Input
-                  id="st-new-pass"
-                  type="password"
-                  minLength={8}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  required
-                />
-              </div>
-            </div>
-            <Button type="submit" variant="outline" size="sm" disabled={passwordBusy}>
-              {passwordBusy ? t.settings.updatingPassword : t.settings.updatePasswordBtn}
-            </Button>
-          </form>
         </CardContent>
       </Card>
 

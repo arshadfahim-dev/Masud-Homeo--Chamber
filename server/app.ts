@@ -4,18 +4,29 @@ import express from 'express';
 import { z } from 'zod';
 import {
   clearFailedLogins,
+  clearSessionCookie,
+  extractAuthFromRequest,
+  generateRecoveryKey,
+  generateResetOtp,
   getRateLimitStatus,
+  hashOtpCode,
   hashPassword,
   isClinicInitialized,
+  isCsrfSafeForCookieAuth,
+  normalizeRecoveryKey,
   recordFailedLogin,
   requireAuth,
   requireRole,
+  setSessionCookie,
   signSessionToken,
+  verifyEnvRecoveryKey,
+  verifyOtpCode,
   verifyPassword,
   type AuthenticatedRequest,
   type AuthUser,
 } from './auth.ts';
 import { db, getClinicTodayDate, initDatabase, isEphemeralStorage, writeAuditLog } from './db.ts';
+import { isEmailDeliveryConfigured, sendPasswordResetEmail } from './mailer.ts';
 import { patientsRouter } from './routes/patients.ts';
 import { paymentsRouter } from './routes/payments.ts';
 import { prescriptionsRouter } from './routes/prescriptions.ts';
@@ -74,6 +85,29 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(8).max(128),
 });
 
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email().max(150),
+});
+
+const resetPasswordSchema = z.discriminatedUnion('mode', [
+  z.object({
+    mode: z.literal('recovery_key'),
+    email: z.string().trim().email().max(150),
+    recoveryKey: z.string().trim().min(6).max(128),
+    newPassword: z.string().min(8).max(128),
+  }),
+  z.object({
+    mode: z.literal('email_otp'),
+    email: z.string().trim().email().max(150),
+    code: z.string().trim().regex(/^\d{6}$/, '6-digit reset code is required'),
+    newPassword: z.string().min(8).max(128),
+  }),
+]);
+
+const doctorResetAssistantPasswordSchema = z.object({
+  newPassword: z.string().min(8).max(128),
+});
+
 // ============================================================================
 // Health Check
 // ============================================================================
@@ -115,6 +149,7 @@ app.get('/api/auth/status', (_req, res) => {
     initialized,
     hasDoctor: initialized,
     hasAssistant: assistantRow.count > 0,
+    emailResetEnabled: isEmailDeliveryConfigured(),
     chamber: settings ?? {
       chamber_name: 'Masud Homeo Chamber',
       chamber_name_bn: 'মাসুদ হোমিও চেম্বার',
@@ -154,6 +189,8 @@ app.post('/api/auth/register-doctor', (req, res) => {
   const normalizedEmail = parsed.data.email.toLowerCase();
   const newDoctorId = crypto.randomUUID();
   const newHash = hashPassword(parsed.data.password);
+  const recoveryKey = generateRecoveryKey();
+  const recoveryKeyHash = hashPassword(normalizeRecoveryKey(recoveryKey));
 
   try {
     const tx = db.transaction(() => {
@@ -173,8 +210,8 @@ app.post('/api/auth/register-doctor', (req, res) => {
       }
 
       db.prepare(
-        "INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'))"
-      ).run(newDoctorId, normalizedEmail, parsed.data.fullName, 'doctor', newHash);
+        "INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified, email_verified_at, recovery_key_hash) VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'), ?)"
+      ).run(newDoctorId, normalizedEmail, parsed.data.fullName, 'doctor', newHash, recoveryKeyHash);
 
       writeAuditLog({
         actorId: newDoctorId,
@@ -213,7 +250,8 @@ app.post('/api/auth/register-doctor', (req, res) => {
     role: 'doctor',
   };
   const token = signSessionToken(user);
-  res.status(201).json({ token, user });
+  setSessionCookie(res, token);
+  res.status(201).json({ token, user, recoveryKey });
 });
 
 // Assistant Registration (strictly limited to 1 Assistant; signs in immediately)
@@ -250,6 +288,8 @@ app.post('/api/auth/register-assistant', (req, res) => {
 
   const assistantId = crypto.randomUUID();
   const hash = hashPassword(parsed.data.password);
+  const recoveryKey = generateRecoveryKey();
+  const recoveryKeyHash = hashPassword(normalizeRecoveryKey(recoveryKey));
 
   try {
     const registerTx = db.transaction(() => {
@@ -266,8 +306,8 @@ app.post('/api/auth/register-assistant', (req, res) => {
       }
 
       db.prepare(
-        "INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'))"
-      ).run(assistantId, normalizedEmail, parsed.data.fullName, 'receptionist', hash);
+        "INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified, email_verified_at, recovery_key_hash) VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'), ?)"
+      ).run(assistantId, normalizedEmail, parsed.data.fullName, 'receptionist', hash, recoveryKeyHash);
 
       writeAuditLog({
         actorId: assistantId,
@@ -304,7 +344,8 @@ app.post('/api/auth/register-assistant', (req, res) => {
     role: 'receptionist',
   };
   const token = signSessionToken(user);
-  res.status(201).json({ token, user });
+  setSessionCookie(res, token);
+  res.status(201).json({ token, user, recoveryKey });
 });
 
 app.post('/api/auth/login', async (req, res) => {
@@ -363,6 +404,7 @@ app.post('/api/auth/login', async (req, res) => {
       recordId: user.id,
       ipAddress: req.ip,
     });
+    setSessionCookie(res, token);
     res.json({ token, user });
     return;
   }
@@ -410,6 +452,7 @@ app.post('/api/auth/login', async (req, res) => {
     recordId: user.id,
     ipAddress: req.ip,
   });
+  setSessionCookie(res, token);
   res.json({ token, user });
 });
 
@@ -457,18 +500,262 @@ app.post('/api/auth/change-password', requireAuth, (req: AuthenticatedRequest, r
   res.json({ ok: true });
 });
 
-app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
-  if (req.user) {
+app.post('/api/auth/recovery-key/regenerate', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (!req.user || req.user.id === 'env-doctor') {
+    res.status(400).json({ error: 'Recovery key generation is not available for environment-managed credentials.' });
+    return;
+  }
+
+  const recoveryKey = generateRecoveryKey();
+  const recoveryKeyHash = hashPassword(normalizeRecoveryKey(recoveryKey));
+  const result = db
+    .prepare("UPDATE staff_users SET recovery_key_hash = ?, updated_at = datetime('now') WHERE id = ? AND is_active = 1")
+    .run(recoveryKeyHash, req.user.id);
+
+  if (result.changes === 0) {
+    res.status(404).json({ error: 'Active account not found.' });
+    return;
+  }
+
+  writeAuditLog({
+    actorId: req.user.id,
+    actorEmail: req.user.email,
+    actorRole: req.user.role,
+    action: 'RECOVERY_KEY_REGENERATED',
+    tableName: 'staff_users',
+    recordId: req.user.id,
+    ipAddress: req.ip,
+  });
+
+  res.json({ recoveryKey });
+});
+
+app.post('/api/auth/forgot-password', async (req, res) => {
+  const parsed = forgotPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+
+  if (!isEmailDeliveryConfigured()) {
+    res.status(400).json({ error: 'Email delivery is not configured on this server. Use your Recovery Key instead.' });
+    return;
+  }
+
+  const normalizedEmail = parsed.data.email.toLowerCase();
+  const rateKey = `forgot:${req.ip || 'unknown'}:${normalizedEmail}`;
+  const limit = getRateLimitStatus(rateKey);
+  if (limit.blocked) {
+    res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+    res.status(429).json({
+      error: `Too many reset requests. Try again in ${Math.ceil(limit.retryAfterSeconds / 60)} minutes.`,
+    });
+    return;
+  }
+  recordFailedLogin(rateKey);
+
+  const genericMessage = 'If an active account matches that email, a 6-digit reset code has been sent.';
+
+  const envDoctorEmail = process.env.DOCTOR_EMAIL?.trim().toLowerCase();
+  const envDoctorPassword = process.env.DOCTOR_PASSWORD?.trim();
+  if (envDoctorEmail && envDoctorPassword && normalizedEmail === envDoctorEmail) {
+    res.json({ ok: true, message: genericMessage });
+    return;
+  }
+
+  const userRow = db
+    .prepare('SELECT id, email, full_name, role, is_active FROM staff_users WHERE email = ?')
+    .get(normalizedEmail) as
+    | { id: string; email: string; full_name: string; role: 'doctor' | 'receptionist'; is_active: number }
+    | undefined;
+
+  if (userRow && userRow.is_active === 1) {
+    const code = generateResetOtp();
+    const codeHash = hashOtpCode(code, userRow.id);
+    const expiresAt = Date.now() + 10 * 60 * 1000;
+
+    db.transaction(() => {
+      db.prepare("DELETE FROM email_verification_codes WHERE user_id = ? AND purpose = 'password_reset'").run(
+        userRow.id
+      );
+      db.prepare(
+        "INSERT INTO email_verification_codes (id, user_id, email, purpose, code_hash, attempts, expires_at) VALUES (?, ?, ?, 'password_reset', ?, 0, ?)"
+      ).run(crypto.randomUUID(), userRow.id, userRow.email, codeHash, expiresAt);
+    })();
+
+    try {
+      await sendPasswordResetEmail(userRow.email, userRow.full_name, code);
+      writeAuditLog({
+        actorId: userRow.id,
+        actorEmail: userRow.email,
+        actorRole: userRow.role,
+        action: 'PASSWORD_RESET_OTP_SENT',
+        tableName: 'staff_users',
+        recordId: userRow.id,
+        ipAddress: req.ip,
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not send reset email right now. Try your Recovery Key instead.' });
+      return;
+    }
+  }
+
+  res.json({ ok: true, message: genericMessage });
+});
+
+app.post('/api/auth/reset-password', (req, res) => {
+  const parsed = resetPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password reset request.' });
+    return;
+  }
+
+  const normalizedEmail = parsed.data.email.toLowerCase();
+  const rateKey = `reset:${req.ip || 'unknown'}:${normalizedEmail}`;
+  const limit = getRateLimitStatus(rateKey);
+  if (limit.blocked) {
+    res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+    res.status(429).json({
+      error: `Too many reset attempts. Try again in ${Math.ceil(limit.retryAfterSeconds / 60)} minutes.`,
+    });
+    return;
+  }
+
+  const envDoctorEmail = process.env.DOCTOR_EMAIL?.trim().toLowerCase();
+  const envDoctorPassword = process.env.DOCTOR_PASSWORD?.trim();
+  if (envDoctorEmail && envDoctorPassword && normalizedEmail === envDoctorEmail) {
+    res.status(400).json({ error: 'Environment-managed doctor password must be updated in server settings.' });
+    return;
+  }
+
+  const userRow = db
+    .prepare('SELECT id, email, full_name, role, is_active, recovery_key_hash FROM staff_users WHERE email = ?')
+    .get(normalizedEmail) as
+    | {
+        id: string;
+        email: string;
+        full_name: string;
+        role: 'doctor' | 'receptionist';
+        is_active: number;
+        recovery_key_hash: string | null;
+      }
+    | undefined;
+
+  if (!userRow || userRow.is_active !== 1) {
+    recordFailedLogin(rateKey);
+    res.status(400).json({
+      error:
+        parsed.data.mode === 'recovery_key'
+          ? 'Invalid email or recovery key.'
+          : 'Invalid or expired reset code.',
+    });
+    return;
+  }
+
+  if (parsed.data.mode === 'recovery_key') {
+    const normalizedInputKey = normalizeRecoveryKey(parsed.data.recoveryKey);
+    const matchesPersonalKey =
+      Boolean(userRow.recovery_key_hash) && verifyPassword(normalizedInputKey, userRow.recovery_key_hash!);
+    const matchesEnvKey = userRow.role === 'doctor' && verifyEnvRecoveryKey(parsed.data.recoveryKey);
+
+    if (!matchesPersonalKey && !matchesEnvKey) {
+      recordFailedLogin(rateKey);
+      writeAuditLog({
+        actorId: userRow.id,
+        actorEmail: userRow.email,
+        actorRole: userRow.role,
+        action: 'PASSWORD_RESET_FAILED',
+        tableName: 'staff_users',
+        recordId: userRow.id,
+        ipAddress: req.ip,
+      });
+      res.status(400).json({ error: 'Invalid email or recovery key.' });
+      return;
+    }
+  } else {
+    const otpRow = db
+      .prepare(
+        "SELECT id, code_hash, attempts, expires_at FROM email_verification_codes WHERE user_id = ? AND purpose = 'password_reset' ORDER BY created_at DESC LIMIT 1"
+      )
+      .get(userRow.id) as
+      | { id: string; code_hash: string; attempts: number; expires_at: number }
+      | undefined;
+
+    if (!otpRow || Date.now() > otpRow.expires_at || otpRow.attempts >= 5) {
+      recordFailedLogin(rateKey);
+      res.status(400).json({ error: 'Reset code expired or too many attempts. Request a new code.' });
+      return;
+    }
+
+    if (!verifyOtpCode(parsed.data.code, userRow.id, otpRow.code_hash)) {
+      db.prepare('UPDATE email_verification_codes SET attempts = attempts + 1 WHERE id = ?').run(otpRow.id);
+      recordFailedLogin(rateKey);
+      res.status(400).json({ error: 'Invalid 6-digit reset code.' });
+      return;
+    }
+
+    db.prepare("DELETE FROM email_verification_codes WHERE user_id = ? AND purpose = 'password_reset'").run(
+      userRow.id
+    );
+  }
+
+  const newPasswordHash = hashPassword(parsed.data.newPassword);
+  let issuedRecoveryKey: string | undefined;
+  let recoveryKeyHashToSave = userRow.recovery_key_hash;
+
+  if (!recoveryKeyHashToSave) {
+    issuedRecoveryKey = generateRecoveryKey();
+    recoveryKeyHashToSave = hashPassword(normalizeRecoveryKey(issuedRecoveryKey));
+  }
+
+  db.prepare(
+    "UPDATE staff_users SET password_hash = ?, recovery_key_hash = ?, updated_at = datetime('now') WHERE id = ?"
+  ).run(newPasswordHash, recoveryKeyHashToSave, userRow.id);
+
+  clearFailedLogins(rateKey);
+  writeAuditLog({
+    actorId: userRow.id,
+    actorEmail: userRow.email,
+    actorRole: userRow.role,
+    action: parsed.data.mode === 'recovery_key' ? 'PASSWORD_RESET_BY_RECOVERY_KEY' : 'PASSWORD_RESET_BY_OTP',
+    tableName: 'staff_users',
+    recordId: userRow.id,
+    ipAddress: req.ip,
+  });
+
+  const user: AuthUser = {
+    id: userRow.id,
+    email: userRow.email,
+    fullName: userRow.full_name,
+    role: userRow.role,
+  };
+  const token = signSessionToken(user);
+  setSessionCookie(res, token);
+  res.json({
+    token,
+    user,
+    ...(issuedRecoveryKey ? { recoveryKey: issuedRecoveryKey } : {}),
+  });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const auth = extractAuthFromRequest(req);
+  if (auth?.viaCookie && !isCsrfSafeForCookieAuth(req)) {
+    res.status(403).json({ error: 'CSRF check failed for cookie session.' });
+    return;
+  }
+  if (auth?.user) {
     writeAuditLog({
-      actorId: req.user.id,
-      actorEmail: req.user.email,
-      actorRole: req.user.role,
+      actorId: auth.user.id,
+      actorEmail: auth.user.email,
+      actorRole: auth.user.role,
       action: 'LOGOUT',
       tableName: 'staff_users',
-      recordId: req.user.id,
+      recordId: auth.user.id,
       ipAddress: req.ip,
     });
   }
+  clearSessionCookie(res);
   res.json({ ok: true });
 });
 
@@ -504,9 +791,11 @@ app.post('/api/auth/staff', requireAuth, requireRole('doctor'), (req: Authentica
 
   const id = crypto.randomUUID();
   const hash = hashPassword(parsed.data.password);
+  const recoveryKey = generateRecoveryKey();
+  const recoveryKeyHash = hashPassword(normalizeRecoveryKey(recoveryKey));
   db.prepare(
-    "INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'))"
-  ).run(id, normalizedEmail, parsed.data.fullName, 'receptionist', hash);
+    "INSERT INTO staff_users (id, email, full_name, role, password_hash, is_active, email_verified, email_verified_at, recovery_key_hash) VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'), ?)"
+  ).run(id, normalizedEmail, parsed.data.fullName, 'receptionist', hash, recoveryKeyHash);
 
   writeAuditLog({
     actorId: req.user?.id,
@@ -528,6 +817,7 @@ app.post('/api/auth/staff', requireAuth, requireRole('doctor'), (req: Authentica
       is_active: 1,
       email_verified: 1,
     },
+    recoveryKey,
   });
 });
 
@@ -594,6 +884,47 @@ app.delete('/api/auth/staff/:id', requireAuth, requireRole('doctor'), (req: Auth
     tableName: 'staff_users',
     recordId: targetId,
     oldData: { email: target.email, full_name: target.full_name, role: target.role },
+    ipAddress: req.ip,
+  });
+
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/staff/:id/reset-password', requireAuth, requireRole('doctor'), (req: AuthenticatedRequest, res) => {
+  const parsed = doctorResetAssistantPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'New password must be at least 8 characters.' });
+    return;
+  }
+
+  const targetId = req.params.id;
+  const target = db
+    .prepare('SELECT id, role, email FROM staff_users WHERE id = ?')
+    .get(targetId) as { id: string; role: string; email: string } | undefined;
+
+  if (!target) {
+    res.status(404).json({ error: 'Assistant account not found.' });
+    return;
+  }
+  if (target.role !== 'receptionist') {
+    res.status(400).json({ error: 'Only the assistant password can be reset here.' });
+    return;
+  }
+
+  const newHash = hashPassword(parsed.data.newPassword);
+  db.prepare("UPDATE staff_users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?").run(
+    newHash,
+    targetId
+  );
+
+  writeAuditLog({
+    actorId: req.user?.id,
+    actorEmail: req.user?.email,
+    actorRole: req.user?.role,
+    action: 'ASSISTANT_PASSWORD_RESET',
+    tableName: 'staff_users',
+    recordId: targetId,
+    newData: { email: target.email },
     ipAddress: req.ip,
   });
 

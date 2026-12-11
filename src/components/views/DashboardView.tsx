@@ -17,8 +17,7 @@ import type { DashboardData, PatientRecord, QueueStatus, StaffMember } from '@/s
 
 const receptionistSchema = z.object({
   fullName: z.string().trim().min(2, 'Name is required'),
-  email: z.string().trim().email('Valid email is required'),
-  password: z.string().min(8, 'Minimum 8 characters'),
+  email: z.string().trim().email('Valid Google email is required'),
 });
 
 type ReceptionistFormValues = z.infer<typeof receptionistSchema>;
@@ -51,7 +50,7 @@ export function DashboardView({ onOpenPatient, onOpenConsultation }: DashboardVi
   const [staffError, setStaffError] = useState<string | null>(null);
   const staffForm = useForm<ReceptionistFormValues>({
     resolver: zodResolver(receptionistSchema),
-    defaultValues: { fullName: '', email: '', password: '' },
+    defaultValues: { fullName: '', email: '' },
   });
 
   const loadDashboard = useCallback(async () => {
@@ -519,17 +518,10 @@ export function DashboardView({ onOpenPatient, onOpenConsultation }: DashboardVi
                         )}
                       </div>
                       <div className="space-y-1">
-                        <Label className="text-xs">{t.auth.receptionistEmailLabel}</Label>
-                        <Input type="email" placeholder="assistant@chamber.com" {...staffForm.register('email')} />
+                        <Label className="text-xs">{t.auth.receptionistEmailLabel} (Gmail)</Label>
+                        <Input type="email" placeholder="assistant@gmail.com" {...staffForm.register('email')} />
                         {staffForm.formState.errors.email && (
                           <p className="text-xs text-red-600 dark:text-red-400">{staffForm.formState.errors.email.message}</p>
-                        )}
-                      </div>
-                      <div className="space-y-1">
-                        <Label className="text-xs">{t.auth.receptionistPasswordLabel}</Label>
-                        <Input type="password" placeholder="••••••••" {...staffForm.register('password')} />
-                        {staffForm.formState.errors.password && (
-                          <p className="text-xs text-red-600 dark:text-red-400">{staffForm.formState.errors.password.message}</p>
                         )}
                       </div>
                       <Button type="submit" size="sm" variant="outline" className="w-full">

@@ -74,6 +74,7 @@ export function initDatabase(): void {
       is_active INTEGER NOT NULL DEFAULT 1,
       email_verified INTEGER NOT NULL DEFAULT 1,
       email_verified_at TEXT DEFAULT NULL,
+      recovery_key_hash TEXT DEFAULT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -242,6 +243,10 @@ export function initDatabase(): void {
       ALTER TABLE staff_users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1;
       ALTER TABLE staff_users ADD COLUMN email_verified_at TEXT DEFAULT NULL;
     `);
+  }
+  const hasRecoveryKeyHash = staffCols.some((c) => c.name === 'recovery_key_hash');
+  if (!hasRecoveryKeyHash) {
+    db.exec(`ALTER TABLE staff_users ADD COLUMN recovery_key_hash TEXT DEFAULT NULL;`);
   }
 
   seedInitialData();

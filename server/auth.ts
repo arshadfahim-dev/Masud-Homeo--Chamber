@@ -39,6 +39,45 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(keyBuf, derivedBuf);
 }
 
+const RECOVERY_CHARSET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+export function generateRecoveryKey(): string {
+  const bytes = crypto.randomBytes(16);
+  let raw = '';
+  for (let i = 0; i < 16; i += 1) {
+    raw += RECOVERY_CHARSET[bytes[i] % RECOVERY_CHARSET.length];
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}`;
+}
+
+export function normalizeRecoveryKey(input: string): string {
+  return input.toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+export function verifyEnvRecoveryKey(candidate: string): boolean {
+  const configured = process.env.RECOVERY_KEY?.trim();
+  if (!configured || configured.length < 12) return false;
+  const candidateDigest = crypto.createHash('sha256').update(candidate.trim()).digest();
+  const configuredDigest = crypto.createHash('sha256').update(configured).digest();
+  return crypto.timingSafeEqual(candidateDigest, configuredDigest);
+}
+
+export function generateResetOtp(): string {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+export function hashOtpCode(code: string, userId: string): string {
+  return crypto.createHmac('sha256', getSessionSecret()).update(`${userId}:${code}`).digest('hex');
+}
+
+export function verifyOtpCode(code: string, userId: string, storedHash: string): boolean {
+  const expectedHex = hashOtpCode(code, userId);
+  const a = Buffer.from(expectedHex, 'hex');
+  const b = Buffer.from(storedHash, 'hex');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 interface TokenPayload {
   sub: string;
   email: string;
@@ -192,19 +231,99 @@ export function clearFailedLogins(key: string): void {
   loginAttempts.delete(key);
 }
 
-export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+export const SESSION_COOKIE_NAME = 'mhc_session';
+
+export function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+export function setSessionCookie(res: Response, token: string): void {
+  const maxAgeSeconds = Math.floor(TOKEN_TTL_MS / 1000);
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+export function clearSessionCookie(res: Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+export function isCsrfSafeForCookieAuth(req: Request): boolean {
+  const xRequestedWith = req.headers['x-requested-with'];
+  if (typeof xRequestedWith === 'string' && xRequestedWith.toLowerCase() === 'xmlhttprequest') {
+    return true;
+  }
+
+  const originHeader = req.headers.origin;
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const hostHeader = (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost) || req.headers.host;
+
+  if (typeof originHeader === 'string' && typeof hostHeader === 'string' && hostHeader.trim()) {
+    try {
+      const originHost = new URL(originHeader).host.toLowerCase();
+      const expectedHost = hostHeader.split(',')[0].trim().toLowerCase();
+      return originHost === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+export function extractAuthFromRequest(req: Request): { user: AuthUser; viaCookie: boolean } | null {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const user = verifySessionToken(token);
+    if (user) {
+      return { user, viaCookie: false };
+    }
+  }
+
+  const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieToken) {
+    const user = verifySessionToken(cookieToken);
+    if (user) {
+      return { user, viaCookie: true };
+    }
+  }
+
+  return null;
+}
+
+export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const auth = extractAuthFromRequest(req);
+  if (!auth) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
-  const token = authHeader.slice(7).trim();
-  const user = verifySessionToken(token);
-  if (!user) {
-    res.status(401).json({ error: 'Invalid or expired session.' });
+
+  const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+  if (auth.viaCookie && isMutating && !isCsrfSafeForCookieAuth(req)) {
+    res.status(403).json({ error: 'CSRF check failed for cookie session.' });
     return;
   }
-  req.user = user;
+
+  req.user = auth.user;
   next();
 }
 
