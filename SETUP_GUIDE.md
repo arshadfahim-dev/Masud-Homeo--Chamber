@@ -1,69 +1,56 @@
-# Masud Homeo Chamber — Setup & Deployment Guide
+# Masud Homeo Chamber — Setup & Vercel Deployment Guide
 
-Clinic management application built for **Dr. Mazharul Islam Masud** (Bangladesh).
-
----
-
-## 1. Local Development (Preview Runtime)
-
-This repository includes an Express + Vite + SQLite server (`server.ts`) so the full clinic workflow (authentication, role-based access, database persistence, audit logging, and API validation) runs out of the box without external credentials.
-
-```bash
-# 1. Install dependencies
-npm install
-
-# 2. Copy environment template
-cp .env.example .env.local
-
-# 3. Start development server on http://localhost:3000
-npm run dev
-```
-
-On the first visit, complete the **Initial Chamber Setup** form to create Dr. Mazharul Islam Masud's doctor account (or configure `DOCTOR_EMAIL` and `DOCTOR_PASSWORD` in `.env.local`).
+Clinic management application built for **Dr. Mazharul Islam Masud** (Bangladesh) using **React 19 + Vite + TypeScript + Express + Supabase PostgreSQL + Supabase Google Auth**.
 
 ---
 
-## 2. Supabase Database & Auth Setup (Production PostgreSQL)
+## 1. Supabase Database & Migration Setup
 
-1. Go to [supabase.com](https://supabase.com) and create a new project (choose **Singapore `ap-southeast-1`** for lowest latency in Bangladesh).
-2. Open **SQL Editor** in your Supabase dashboard:
-   - Paste and run `/supabase/migrations/001_initial_schema.sql` to create all 10 tables (`staff_profiles`, `patients`, `visits`, `case_histories`, `remedies`, `prescriptions`, `prescription_items`, `payments`, `settings`, `audit_logs`), auto-code triggers (`HC-0001`, `RX-0001`, `MR-0001`), indexes, and Row Level Security (RLS) policies.
-   - Paste and run `/supabase/seed.sql` to insert default chamber settings, 44 homeopathic remedies, and 10 Bangladeshi test patients.
-3. In **Authentication -> Users**, create the Doctor user (`dr.masud@...`) and optional Receptionist user, then insert their UUIDs into `public.staff_profiles`:
-   ```sql
-   INSERT INTO public.staff_profiles (id, email, full_name, role)
-   VALUES ('<DOCTOR_AUTH_UUID>', 'doctor@chamber.com', 'Dr. Mazharul Islam Masud', 'doctor');
-   ```
-4. Copy **Project URL**, **anon public key**, and **service_role key** from **Settings -> API**. Never expose `SUPABASE_SERVICE_ROLE_KEY` to client code.
+1. Go to [supabase.com](https://supabase.com) and create a project (choose **Singapore `ap-southeast-1`** for lowest latency in Bangladesh).
+2. Open **SQL Editor** in your Supabase Dashboard and run these three scripts **in order**:
+   1. `supabase/migrations/001_initial_schema.sql` — creates core tables, sequences (`HC-`, `RX-`, `MR-`), and triggers.
+   2. `supabase/migrations/002_hardened_schema_and_rls.sql` — adds the 11th table (`staff_invites`), enforces single Doctor / single Receptionist / singleton `settings`, adds payment integrity checks, hardens Row Level Security (RLS) across all 11 tables, and installs atomic transactional RPCs.
+   3. `supabase/seed.sql` — seeds default chamber settings, 44 homeopathic remedies, and 10 sample patients.
+3. Open **Authentication -> Providers -> Google**, enable Google OAuth, and add your local (`http://localhost:3000`) and Vercel (`https://<your-app>.vercel.app`) URLs under **Authentication -> URL Configuration -> Redirect URLs**.
+4. Copy **Project URL**, **anon public key**, and **service_role key** from **Settings -> API**.
+   - **Never** expose `SUPABASE_SERVICE_ROLE_KEY` in `VITE_*` variables or frontend code.
 
 ---
 
-## 3. Environment Variables
+## 2. Environment Variables (Local & Vercel)
 
-Set these variables in `.env.local` (local) or Vercel Project Settings -> Environment Variables (production):
+Copy `.env.example` to `.env.local` for local development, or configure these in **Vercel Project Settings -> Environment Variables**:
 
 | Variable | Scope | Purpose |
 | --- | --- | --- |
-| `SESSION_SECRET` | Server only | 32+ character random HMAC secret for session & OTP signing |
-| `RESEND_API_KEY` | Server only | Resend API key for sending 6-digit email verification codes in production |
-| `MAIL_FROM` | Server only | Sender address (e.g. `Masud Homeo Chamber <noreply@yourdomain.com>`) |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | Server only | Alternative standard SMTP server (Gmail App Password, Zoho, Brevo, Hostinger) |
-| `DOCTOR_EMAIL` | Server only (optional) | Pre-configures doctor login email |
-| `DOCTOR_PASSWORD` | Server only (optional) | Pre-configures doctor login password |
-| `NEXT_PUBLIC_SUPABASE_URL` | Client + Server | Supabase Project URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Client + Server | Supabase public anon key (RLS enforced) |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server only | Admin key (never prefix with `VITE_` or `NEXT_PUBLIC_`) |
+| `VITE_SUPABASE_URL` | Client + Server | Supabase Project URL |
+| `VITE_SUPABASE_ANON_KEY` | Client + Server | Supabase public anon key |
+| `SUPABASE_URL` | Server only | Supabase Project URL (for Express / Vercel `/api/*`) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server only | Supabase service_role key (never prefix with `VITE_`) |
+| `DOCTOR_EMAIL` | Server only | Primary Doctor Gmail (`mdarshadfahim5@gmail.com` by default) |
+| `CLINIC_TIMEZONE` | Server only | Defaults to `Asia/Dhaka` |
 
 ---
 
-## 4. Production Build & Market Launch
+## 3. Role Model (1 Doctor + 1 Assistant)
+
+- **Doctor**: Signs in via Google OAuth using `DOCTOR_EMAIL`; provisioned automatically as `role = 'doctor'` in `public.staff_profiles`. Full access to clinical case histories, prescriptions, reports, CSV exports, JSON backups, chamber settings, and Assistant Gmail authorization.
+- **Receptionist (Assistant)**: The Doctor enters the Assistant's Gmail in **Settings -> Assistant Access Management** (stored in `public.staff_invites`). When the Assistant signs in with that Google account, the server verifies the allowlist and provisions `role = 'receptionist'` in `public.staff_profiles`. Any uninvited Google account is rejected with HTTP `403`.
+
+---
+
+## 4. Local Build & Vercel Deployment
 
 ```bash
-# Build frontend + server bundle into dist/
+# Install dependencies
+npm install
+
+# Type-check & verify build
+npm run lint
 npm run build
 
-# Start production server on port 3000 (requires RESEND_API_KEY or SMTP_* for email verification)
-npm start
+# Start local dev server (port 3000)
+npm run dev
 ```
 
-Verify `/api/health` returns `{"ok":true,"service":"masud-homeo-chamber","emailProviderConfigured":true}` and confirm security headers (`X-Content-Type-Options`, `Referrer-Policy`, `Strict-Transport-Security`) are active.
+For **Vercel**, `vercel.json` builds `dist/` via `vite build`, bundles `server/**` with `api/index.ts`, and rewrites `/api/*` requests to the Express serverless handler before serving the SPA fallback.
