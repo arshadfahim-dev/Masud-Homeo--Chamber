@@ -42,6 +42,8 @@ export function AuthScreen() {
     chamber,
     hasDoctor,
     hasAssistant,
+    authProvider,
+    missingEnvVars,
     supabaseConfigured,
     signingIn,
     recoveryMode,
@@ -54,6 +56,7 @@ export function AuthScreen() {
     resetPasswordWithRecoveryKey,
     completePasswordRecovery,
     signInWithGoogle,
+    refreshStatus,
   } = useAuth();
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
@@ -509,6 +512,47 @@ export function AuthScreen() {
                 </CardHeader>
 
                 <CardContent className="space-y-4">
+                  {authProvider === 'unconfigured' && (
+                    <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3.5 space-y-2 text-xs text-amber-950 dark:text-amber-100">
+                      <p className="font-semibold">
+                        {lang === 'bn'
+                          ? 'Vercel-এ Supabase ডেটাবেজ সেটআপ বাকি আছে'
+                          : 'Vercel Database Setup Required'}
+                      </p>
+                      <p className="text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                        {lang === 'bn'
+                          ? 'Vercel-এ স্থায়ীভাবে রোগীর তথ্য ও লগইন সংরক্ষণের জন্য Vercel Project Settings → Environment Variables-এ Supabase কী যোগ করে Redeploy করুন।'
+                          : 'Add your Supabase credentials in Vercel Project Settings → Environment Variables and redeploy so accounts and patient data persist.'}
+                      </p>
+                      {missingEnvVars.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {missingEnvVars.map((envName) => (
+                            <code
+                              key={envName}
+                              className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 border border-amber-300/70 dark:border-amber-700 text-[11px] font-mono"
+                            >
+                              {envName}
+                            </code>
+                          ))}
+                        </div>
+                      )}
+                      <div className="pt-1">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            clearAuthError();
+                            void refreshStatus();
+                          }}
+                          className="h-7 text-xs border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900"
+                        >
+                          {lang === 'bn' ? 'কানেকশন পুনরায় চেক করুন' : 'Check Connection'}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
                   {!hasDoctor && mode === 'signin' && (
                     <div className="rounded-lg border border-teal-200 dark:border-teal-900 bg-teal-50/70 dark:bg-teal-950/30 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
                       <span className="text-teal-900 dark:text-teal-200">{t.auth.firstTimePrompt}</span>

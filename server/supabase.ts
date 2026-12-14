@@ -8,15 +8,41 @@ let cachedAdminClient: SupabaseClient | null = null;
 let cachedConfigKey = '';
 
 function resolveSupabaseConfig(): { url: string; serviceRoleKey: string; anonKey: string } {
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  const url = (
+    process.env.SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    ''
+  ).trim();
+  const serviceRoleKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_SERVICE_KEY ||
+    ''
+  ).trim();
+  const anonKey = (
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    ''
+  ).trim();
   return { url, serviceRoleKey, anonKey };
 }
 
 export function isSupabaseConfigured(): boolean {
   const { url, serviceRoleKey } = resolveSupabaseConfig();
   return Boolean(url && serviceRoleKey);
+}
+
+export function getMissingSupabaseServerVars(): string[] {
+  const { url, serviceRoleKey, anonKey } = resolveSupabaseConfig();
+  const missing: string[] = [];
+  if (!url) missing.push('SUPABASE_URL');
+  if (!serviceRoleKey) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+  if (!anonKey) missing.push('SUPABASE_ANON_KEY');
+  return missing;
 }
 
 /**

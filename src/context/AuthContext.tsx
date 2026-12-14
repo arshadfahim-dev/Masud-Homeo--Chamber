@@ -16,6 +16,7 @@ interface StatusResponse {
   authProvider?: AuthProviderMode;
   supabaseConfigured?: boolean;
   supabaseConfig?: { url: string; anonKey: string } | null;
+  missingEnvVars?: string[];
   chamber?: ChamberInfo;
 }
 
@@ -35,6 +36,7 @@ interface AuthContextValue {
   hasAssistant: boolean;
   authProvider: AuthProviderMode;
   supabaseConfigured: boolean;
+  missingEnvVars: string[];
   loading: boolean;
   signingIn: boolean;
   recoveryMode: boolean;
@@ -75,6 +77,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [hasAssistant, setHasAssistant] = useState<boolean>(false);
   const [authProvider, setAuthProvider] = useState<AuthProviderMode>('local-auth');
   const [supabaseConfigured, setSupabaseConfigured] = useState<boolean>(isSupabaseClientReady);
+  const [missingEnvVars, setMissingEnvVars] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [signingIn, setSigningIn] = useState<boolean>(false);
   const [recoveryMode, setRecoveryMode] = useState<boolean>(false);
@@ -119,6 +122,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (typeof data.hasDoctor === 'boolean') setHasDoctor(data.hasDoctor);
       if (typeof data.hasAssistant === 'boolean') setHasAssistant(data.hasAssistant);
       if (data.authProvider) setAuthProvider(data.authProvider);
+      setMissingEnvVars(Array.isArray(data.missingEnvVars) ? data.missingEnvVars : []);
       if (data.supabaseConfig?.url && data.supabaseConfig?.anonKey) {
         ensureSupabaseClient(data.supabaseConfig.url, data.supabaseConfig.anonKey);
       }
@@ -636,6 +640,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         hasAssistant,
         authProvider,
         supabaseConfigured,
+        missingEnvVars,
         loading,
         signingIn,
         recoveryMode,

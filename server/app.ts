@@ -35,6 +35,7 @@ import {
   createEphemeralSupabaseAuthClient,
   getClientIp,
   getClinicTodayDate,
+  getMissingSupabaseServerVars,
   getPublicSupabaseConfig,
   getSupabaseAdmin,
   isSupabaseConfigured,
@@ -70,6 +71,19 @@ function ensureLocalDb(): void {
     initDatabase();
     localDbReady = true;
   }
+}
+
+function sendUnconfiguredResponse(res: Response): void {
+  const missingAll = getMissingSupabaseServerVars();
+  const required = missingAll.filter((v) => v !== 'SUPABASE_ANON_KEY');
+  const error =
+    required.length > 0
+      ? `Supabase is not configured on Vercel yet. Add ${required.join(' and ')} in Vercel Environment Variables and redeploy.`
+      : 'Database authentication service is not configured.';
+  res.status(503).json({
+    error,
+    missingEnvVars: missingAll,
+  });
 }
 
 // ============================================================================
@@ -211,7 +225,8 @@ function requireActiveAuth(req: Request, res: Response, next: NextFunction): voi
     requireAuth(req as AuthenticatedRequest, res, next);
     return;
   }
-  res.status(503).json({ error: 'Database authentication service is not configured.' });
+  res.status(503);
+  sendUnconfiguredResponse(res);
 }
 
 function requireActiveRole(role: 'doctor' | 'receptionist') {
@@ -225,7 +240,7 @@ function requireActiveRole(role: 'doctor' | 'receptionist') {
       requireRole(role)(req as AuthenticatedRequest, res, next);
       return;
     }
-    res.status(503).json({ error: 'Database authentication service is not configured.' });
+    sendUnconfiguredResponse(res);
   };
 }
 
@@ -235,7 +250,12 @@ function requireActiveRole(role: 'doctor' | 'receptionist') {
 app.get('/api/health', async (_req, res) => {
   const mode = getRuntimeMode();
   if (mode === 'unconfigured') {
-    res.status(503).json({ ok: false, error: 'Supabase environment variables are not configured.' });
+    const missingEnvVars = getMissingSupabaseServerVars();
+    res.status(503).json({
+      ok: false,
+      error: `Supabase environment variables are missing on Vercel (${missingEnvVars.join(', ')}).`,
+      missingEnvVars,
+    });
     return;
   }
 
@@ -285,6 +305,7 @@ app.get('/api/auth/status', async (_req, res) => {
       authProvider: 'unconfigured',
       supabaseConfigured: false,
       supabaseConfig: null,
+      missingEnvVars: getMissingSupabaseServerVars(),
       chamber: DEFAULT_CHAMBER_INFO,
     });
     return;
@@ -373,7 +394,7 @@ app.get('/api/auth/status', async (_req, res) => {
 app.post('/api/auth/login', async (req, res) => {
   const mode = getRuntimeMode();
   if (mode === 'unconfigured') {
-    res.status(503).json({ error: 'Database authentication service is not configured.' });
+    sendUnconfiguredResponse(res);
     return;
   }
 
@@ -531,7 +552,7 @@ app.post('/api/auth/login', async (req, res) => {
 app.post('/api/auth/register-doctor', async (req, res) => {
   const mode = getRuntimeMode();
   if (mode === 'unconfigured') {
-    res.status(503).json({ error: 'Database authentication service is not configured.' });
+    sendUnconfiguredResponse(res);
     return;
   }
 
@@ -708,7 +729,7 @@ app.post('/api/auth/register-doctor', async (req, res) => {
 app.post('/api/auth/register-assistant', async (req, res) => {
   const mode = getRuntimeMode();
   if (mode === 'unconfigured') {
-    res.status(503).json({ error: 'Database authentication service is not configured.' });
+    sendUnconfiguredResponse(res);
     return;
   }
 
@@ -944,7 +965,7 @@ app.post('/api/auth/register-assistant', async (req, res) => {
 app.post('/api/auth/reset-password', async (req, res) => {
   const mode = getRuntimeMode();
   if (mode === 'unconfigured') {
-    res.status(503).json({ error: 'Database authentication service is not configured.' });
+    sendUnconfiguredResponse(res);
     return;
   }
 
@@ -1769,7 +1790,7 @@ app.use('/api', (req, res, next) => {
     next();
     return;
   }
-  res.status(503).json({ error: 'Database authentication service is not configured.' });
+  sendUnconfiguredResponse(res);
 });
 
 // Mount mode-aware domain routers dynamically per request
@@ -1799,7 +1820,7 @@ app.use('/api', (req, res, next) => {
     localApiRouter(req, res, next);
     return;
   }
-  res.status(503).json({ error: 'Database authentication service is not configured.' });
+  sendUnconfiguredResponse(res);
 });
 
 // ============================================================================
